@@ -207,7 +207,11 @@ class AccountController
         $customerId = !empty($_POST['customer_id']) ? (int) $_POST['customer_id'] : null;
         $description = trim($_POST['description'] ?? '');
         $diskQuota = (int) ($_POST['disk_quota_mb'] ?? 1024);
-        $phpVersion = $_POST['php_version'] ?? '8.3';
+        $phpVersion = trim((string)($_POST['php_version'] ?? '8.3'));
+        // Auditoría 2026-11-30: la versión acaba en rutas y en systemctl; solo X.Y instalada.
+        if (!preg_match('/^\d\.\d$/', $phpVersion) || !is_dir("/etc/php/{$phpVersion}/fpm")) {
+            $phpVersion = '8.3';
+        }
 
         // Validation
         if (empty($domain) || empty($username) || empty($password)) {
@@ -394,7 +398,11 @@ class AccountController
         $customerId = !empty($_POST['customer_id']) ? (int) $_POST['customer_id'] : null;
         $description = trim($_POST['description'] ?? '');
         $diskQuota = (int) ($_POST['disk_quota_mb'] ?? 1024);
-        $phpVersion = $_POST['php_version'] ?? '8.3';
+        $phpVersion = trim((string)($_POST['php_version'] ?? '8.3'));
+        // Auditoría 2026-11-30: la versión acaba en rutas y en systemctl; solo X.Y instalada.
+        if (!preg_match('/^\d\.\d$/', $phpVersion) || !is_dir("/etc/php/{$phpVersion}/fpm")) {
+            $phpVersion = '8.3';
+        }
 
         // Validation
         if (empty($domain) || empty($username) || empty($password)) {
@@ -875,12 +883,15 @@ class AccountController
         $effectivePhpVersion = $account['php_version'];
         if ($phpVersion !== $account['php_version']) {
             // Validate that the version is installed
-            if (is_dir("/etc/php/{$phpVersion}/fpm")) {
+            // Auditoría 2026-11-30: antes solo is_dir() (admitía "8.3/../../home/x") y el valor
+            // acababa en systemctl por shell. Ahora formato X.Y y que exista su FPM.
+            if (preg_match('/^\d\.\d$/', $phpVersion) && is_dir("/etc/php/{$phpVersion}/fpm")) {
                 // Remove old FPM pool
-                $oldPoolFile = "/etc/php/{$account['php_version']}/fpm/pool.d/{$account['username']}.conf";
-                if (file_exists($oldPoolFile)) {
+                $oldVer = (string)$account['php_version'];
+                $oldPoolFile = "/etc/php/{$oldVer}/fpm/pool.d/{$account['username']}.conf";
+                if (preg_match('/^\d\.\d$/', $oldVer) && file_exists($oldPoolFile)) {
                     shell_exec(sprintf('rm -f %s 2>&1', escapeshellarg($oldPoolFile)));
-                    shell_exec("systemctl reload php{$account['php_version']}-fpm 2>&1");
+                    shell_exec('systemctl reload ' . escapeshellarg("php{$oldVer}-fpm") . ' 2>&1');
                 }
 
                 // Create new FPM pool with new PHP version
@@ -1457,9 +1468,23 @@ class AccountController
         // Use the subdomain directory if it exists, otherwise use doc root parent
         $rsyncSource = is_dir($subDir) ? $subDir : $localProjectRoot;
 
+        // Auditoría 2026-11-30: el origen lo controla el cliente. Si es un enlace simbólico o
+        // sale de su home, rsync (como root) enviaría al peer ficheros de otros o del sistema.
+        $realSource = \MuseDockPanel\Services\UserExecService::safeDirWithin($rsyncSource, $homeDir);
+        if ($realSource === null) {
+            echo json_encode(['ok' => false, 'error' => 'La carpeta del subdominio no es válida (enlace simbólico o fuera del hosting)']);
+            return;
+        }
+        $rsyncSource = $realSource;
+
         $sshTarget = \MuseDockPanel\Services\FederationService::getSshTarget($peer);
-        $sshPort = $peer['ssh_port'] ?? 22;
-        $sshKey = $peer['ssh_key_path'] ?? '/root/.ssh/id_ed25519';
+        $sshPort = (int)($peer['ssh_port'] ?? 22);
+        if ($sshPort < 1 || $sshPort > 65535) {
+            $sshPort = 22;
+        }
+        $sshKey = (string)($peer['ssh_key_path'] ?? '') ?: '/root/.ssh/id_ed25519';
+        // Opciones de ssh ya escapadas para la línea local (la clave va entre comillas simples)
+        $sshOpts = sprintf('-p %d -i %s -o StrictHostKeyChecking=no', $sshPort, escapeshellarg($sshKey));
         $logs = [];
         $dbPass = null;
 
@@ -1468,12 +1493,12 @@ class AccountController
 
         // ── Step 1: rsync files ──────────────────────────────
         if ($scope === 'all' || $scope === 'files') {
+            // -e se pasa como un solo argumento escapado (rsync entiende las comillas simples de dentro)
             $cmd = sprintf(
-                'rsync -azP --partial -e "ssh -p %d -i %s -o StrictHostKeyChecking=no" %s/ %s:%s/ 2>&1',
-                $sshPort, escapeshellarg($sshKey),
-                escapeshellarg($rsyncSource),
-                escapeshellarg($sshTarget),
-                escapeshellarg($rsyncSource)
+                'rsync -azP --partial -e %s %s %s 2>&1',
+                escapeshellarg('ssh ' . $sshOpts),
+                escapeshellarg($rsyncSource . '/'),
+                escapeshellarg($sshTarget . ':' . $rsyncSource . '/')
             );
 
             $logs[] = "rsync → {$sshTarget}:{$rsyncSource}/";
@@ -1487,11 +1512,8 @@ class AccountController
             }
 
             // Fix ownership on destination
-            $chownCmd = sprintf(
-                'ssh -p %d -i %s -o StrictHostKeyChecking=no %s "chown -R %s:www-data %s" 2>&1',
-                $sshPort, escapeshellarg($sshKey), escapeshellarg($sshTarget),
-                escapeshellarg($account['username']), escapeshellarg($rsyncSource)
-            );
+            $remoteChown = 'chown -R -P -- ' . escapeshellarg($account['username'] . ':www-data') . ' ' . escapeshellarg($rsyncSource);
+            $chownCmd = sprintf('ssh %s %s %s 2>&1', $sshOpts, escapeshellarg($sshTarget), escapeshellarg($remoteChown));
             exec($chownCmd);
             $logs[] = "Archivos sincronizados OK";
         }
@@ -1500,8 +1522,12 @@ class AccountController
         if ($scope === 'all' || $scope === 'db') {
             // Read local .env to get DB credentials
             $envFile = $localProjectRoot . '/.env';
-            if (file_exists($envFile)) {
-                $envContent = file_get_contents($envFile);
+            // Auditoría 2026-11-30: el .env es del cliente; se lee COMO SU USUARIO (un enlace
+            // a un fichero de root ya no se puede leer) y con tamaño acotado.
+            $envContent = file_exists($envFile)
+                ? \MuseDockPanel\Services\UserExecService::readFile((string)$account['username'], $envFile, 262144)
+                : null;
+            if ($envContent !== null) {
                 $dbVars = [];
                 foreach (explode("\n", $envContent) as $line) {
                     $line = trim($line);
@@ -1517,33 +1543,45 @@ class AccountController
                 $dbDriver = $dbVars['DB_CONNECTION'] ?? $dbVars['DB_DRIVER'] ?? 'mysql';
                 $isPostgres = $dbDriver === 'pgsql';
 
-                if (!empty($dbName)) {
+                // Auditoría 2026-11-30: DB_DATABASE/DB_USERNAME los escribe el cliente e iban sin
+                // escapar a la orden remota (y escapeshellarg dentro de "..." en la local). Solo se
+                // aceptan nombres simples; las órdenes remotas se arman enteras y se escapan UNA vez.
+                $namesOk = $dbName !== '' && \MuseDockPanel\Services\DatabaseService::isSafeName($dbName, 63)
+                    && \MuseDockPanel\Services\DatabaseService::isSafeName($dbUser, 63);
+                if (!empty($dbName) && !$namesOk) {
+                    $logs[] = "AVISO: nombre de BD o usuario del .env no válido (solo letras, números y _). BD no sincronizada.";
+                } elseif (!empty($dbName)) {
                     $logs[] = "BD detectada: {$dbName} ({$dbDriver})";
 
-                    // Dump local DB and pipe to remote
-                    $sshOpts = sprintf('-p %d -i %s -o StrictHostKeyChecking=no', $sshPort, $sshKey);
-
                     if ($isPostgres) {
-                        // Create user + DB on remote if not exists
-                        $setupCmds = [
-                            "sudo -u postgres psql -c 'CREATE USER \"{$dbUser}\" WITH PASSWORD \\'temp\\'' 2>/dev/null; true",
-                            "sudo -u postgres createdb -O \"{$dbUser}\" \"{$dbName}\" 2>/dev/null; true",
-                        ];
-                        foreach ($setupCmds as $sc) {
-                            exec(sprintf('ssh %s %s %s 2>&1', $sshOpts, escapeshellarg($sshTarget), escapeshellarg($sc)));
+                        // Crear usuario + BD en el remoto si no existen (SQL por stdin, sin argv).
+                        // Antes la orden quedaba mal citada y el CREATE USER no se ejecutaba nunca;
+                        // ahora se crea con la contraseña del propio .env (la app sigue funcionando).
+                        $pgPass = (string)($dbVars['DB_PASSWORD'] ?? $dbVars['DB_PASS'] ?? '');
+                        if ($pgPass === '' || preg_match('/[\x00-\x1F\x7F]/', $pgPass)) {
+                            $pgPass = bin2hex(random_bytes(12));
+                            $dbPass = $pgPass;
                         }
+                        $u = \MuseDockPanel\Services\DatabaseService::pgIdent($dbUser);
+                        $setupSql = "CREATE USER {$u} WITH PASSWORD '" . str_replace("'", "''", $pgPass) . "';\n"
+                            . 'CREATE DATABASE ' . \MuseDockPanel\Services\DatabaseService::pgIdent($dbName) . " OWNER {$u};\n";
+                        \MuseDockPanel\Services\DatabaseService::runWithStdin(
+                            sprintf('ssh %s %s %s 2>&1', $sshOpts, escapeshellarg($sshTarget), escapeshellarg('sudo -u postgres psql -X')),
+                            $setupSql
+                        );
 
+                        $remoteImport = 'sudo -u postgres psql -X -d ' . escapeshellarg($dbName);
                         $dumpCmd = sprintf(
-                            'pg_dump -U %s %s | ssh %s %s "sudo -u postgres psql -d %s" 2>&1',
+                            'pg_dump -U %s %s | ssh %s %s %s 2>&1',
                             escapeshellarg($dbUser), escapeshellarg($dbName),
-                            $sshOpts, escapeshellarg($sshTarget), escapeshellarg($dbName)
+                            $sshOpts, escapeshellarg($sshTarget), escapeshellarg($remoteImport)
                         );
                     } else {
+                        $remoteImport = \MuseDockPanel\Services\DatabaseService::remoteMysqlImportCmd($dbUser, $dbName);
                         $dumpCmd = sprintf(
-                            'mysqldump -u %s %s | ssh %s %s "mysql -u %s %s" 2>&1',
+                            'mysqldump -u %s %s | ssh %s %s %s 2>&1',
                             escapeshellarg($dbUser), escapeshellarg($dbName),
-                            $sshOpts, escapeshellarg($sshTarget),
-                            escapeshellarg($dbUser), escapeshellarg($dbName)
+                            $sshOpts, escapeshellarg($sshTarget), escapeshellarg($remoteImport)
                         );
                     }
 
@@ -1554,12 +1592,10 @@ class AccountController
 
                         // Fix ownership on remote for PostgreSQL
                         if ($isPostgres) {
-                            $safeUser = str_replace('"', '""', $dbUser);
-                            $fixCmd = sprintf(
-                                'ssh %s %s "sudo -u postgres psql -d %s -c \\"REASSIGN OWNED BY postgres TO \\\\\\"%s\\\\\\"; GRANT ALL ON SCHEMA public TO \\\\\\"%s\\\\\\";\\"" 2>&1',
-                                $sshOpts, escapeshellarg($sshTarget), escapeshellarg($dbName), $safeUser, $safeUser
-                            );
-                            exec($fixCmd);
+                            $u = \MuseDockPanel\Services\DatabaseService::pgIdent($dbUser);
+                            $remoteFix = 'sudo -u postgres psql -X -d ' . escapeshellarg($dbName) . ' -c '
+                                . escapeshellarg("REASSIGN OWNED BY postgres TO {$u}; GRANT ALL ON SCHEMA public TO {$u};");
+                            exec(sprintf('ssh %s %s %s 2>&1', $sshOpts, escapeshellarg($sshTarget), escapeshellarg($remoteFix)));
                         }
                     } else {
                         $logs[] = "AVISO: BD sync fallo (exit {$dbRc})";
@@ -2465,6 +2501,14 @@ class AccountController
             return;
         }
 
+        // Auditoría 2026-11-30: la versión va a la ruta del pool y a systemctl; si la BD trae
+        // un valor raro no se toca nada.
+        if (!preg_match('/^\d\.\d$/', (string)($account['php_version'] ?? ''))) {
+            Flash::set('error', 'Versión de PHP del hosting no válida.');
+            Router::redirect('/accounts/' . $params['id'] . '/edit');
+            return;
+        }
+
         $poolFile = \MuseDockPanel\Services\HostingPhpSettingsService::poolFile($account);
         if (!file_exists($poolFile)) {
             Flash::set('error', 'Pool FPM no encontrado.');
@@ -2531,7 +2575,7 @@ class AccountController
         file_put_contents($poolFile, $poolContent);
 
         // Reload PHP-FPM
-        exec("systemctl reload php{$account['php_version']}-fpm 2>&1", $out, $rc);
+        exec('systemctl reload ' . escapeshellarg("php{$account['php_version']}-fpm") . ' 2>&1', $out, $rc);
 
         $settingsStr = implode(', ', array_map(fn($k, $v) => "{$k}={$v}", array_keys($settings), $settings));
         LogService::log('account.fpm_pool', $account['domain'], "FPM pool updated: {$settingsStr}");

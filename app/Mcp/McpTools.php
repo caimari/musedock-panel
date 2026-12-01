@@ -455,6 +455,24 @@ final class McpTools
         }
         $aliases = Database::fetchAll(
             "SELECT source, destination, is_catchall FROM mail_aliases WHERE mail_domain_id = :i ORDER BY source", ['i' => $d['id']]);
+        // «copies»: a dónde se copia cada buzón (alias con su nombre que lo incluye + la copy_to antigua)
+        $bySource = [];
+        foreach ($aliases as $al) {
+            if (!in_array($al['is_catchall'], [true, 't', 'true', 1, '1'], true)) {
+                $bySource[strtolower((string)$al['source'])][] = (string)$al['destination'];
+            }
+        }
+        foreach ($accounts as &$acc) {
+            $em = strtolower((string)$acc['email']);
+            $own = $bySource[$em] ?? [];
+            $copies = count($own) === 1 ? (\MuseDockPanel\Services\MailService::copiesFromDestination($em, $own[0]) ?? []) : [];
+            $legacy = strtolower(trim((string)($acc['copy_to'] ?? '')));
+            if ($legacy !== '' && !in_array($legacy, $copies, true)) {
+                $copies[] = $legacy;
+            }
+            $acc['copies'] = $copies;
+        }
+        unset($acc);
         return ['domain' => $d, 'mailboxes' => $accounts, 'aliases' => $aliases];
     }
 

@@ -451,6 +451,24 @@ class MailController
         }
         unset($acc);
         $aliases = MailService::getAliases((int)$params['id']);
+        // Copias de cada buzón (alias de copia + la copy_to antigua) para el icono de la lista
+        $aliasBySource = [];
+        foreach ($aliases as $al) {
+            if (!in_array($al['is_catchall'], [true, 't', 'true', 1, '1'], true)) {
+                $aliasBySource[strtolower((string)$al['source'])][] = (string)$al['destination'];
+            }
+        }
+        foreach ($accounts as &$acc) {
+            $em = strtolower((string)$acc['email']);
+            $own = $aliasBySource[$em] ?? [];
+            $copies = count($own) === 1 ? (MailService::copiesFromDestination($em, $own[0]) ?? []) : [];
+            $legacy = strtolower(trim((string)($acc['copy_to'] ?? '')));
+            if ($legacy !== '' && !in_array($legacy, $copies, true)) {
+                $copies[] = $legacy;
+            }
+            $acc['copies'] = $copies;
+        }
+        unset($acc);
         $dnsRecords = MailService::getDnsRecords((int)$params['id']);
 
         View::render('mail/domain-show', [
@@ -627,6 +645,7 @@ class MailController
             'layout'    => 'main',
             'pageTitle' => 'Mail - Edit ' . $account['email'],
             'account'   => $account,
+            'copies'    => MailService::getMailboxCopies($account),
             'usage'     => MailService::cachedUsage([$account['email']])[$account['email']] ?? null,
             'webmailUrl' => WebmailService::loginUrl((string)$account['email']),
             'customers' => $customers,
@@ -658,15 +677,17 @@ class MailController
             'autoresponder_body' => trim((string)($_POST['autoresponder_body'] ?? '')),
         ];
 
-        // «Enviar copia a…»: vacío o un correo válido y distinto del propio buzón
+        // «Enviar copia a…»: vacío o una o varias direcciones válidas. Se valida antes de guardar nada;
+        // se aplica después (alias de copia), no por la columna copy_to.
+        $copyRaw = null;
         if (array_key_exists('copy_to', $_POST)) {
-            $raw = trim((string)$_POST['copy_to']);
-            if ($raw !== '' && \MuseDockPanel\Services\MailPolicyService::normalizeCopyTo($raw, (string)$account['email']) === '') {
-                Flash::set('error', 'La dirección de copia no es válida (o es la del propio buzón). No se ha cambiado nada.');
+            $copyRaw = trim((string)$_POST['copy_to']);
+            $bad = MailService::parseAddressList($copyRaw)['invalid'];
+            if ($bad) {
+                Flash::set('error', 'Dirección de copia no válida: ' . implode(', ', $bad) . '. No se ha cambiado nada.');
                 Router::redirect("/mail/accounts/{$accountId}/edit");
                 return;
             }
-            $data['copy_to'] = $raw;
         }
 
         if (!empty($_POST['password']) || !empty($_POST['password_confirm'])) {
@@ -688,6 +709,15 @@ class MailController
 
         MailService::updateAccount($accountId, $data);
 
+        $copyError = null;
+        if ($copyRaw !== null) {
+            try {
+                MailService::setMailboxCopies($accountId, $copyRaw);
+            } catch (\Throwable $e) {
+                $copyError = $e->getMessage();
+            }
+        }
+
         // Send policy (anti-abuse) — applied DB-live via the sender map.
         \MuseDockPanel\Services\MailPolicyService::setMailboxPolicy($accountId, [
             'send_mode'           => $_POST['send_mode'] ?? null,
@@ -698,6 +728,11 @@ class MailController
         \MuseDockPanel\Services\MailPolicyService::installSenderPolicy(self::mailDbCfg());
 
         LogService::log('mail.account.update', $account['email'], 'Mailbox updated');
+        if ($copyError !== null) {
+            Flash::set('error', "Buzon {$account['email']} actualizado, pero las copias NO se han cambiado: {$copyError}");
+            Router::redirect("/mail/accounts/{$accountId}/edit");
+            return;
+        }
         Flash::set('success', "Buzon {$account['email']} actualizado.");
         Router::redirect("/mail/domains/{$account['mail_domain_id']}");
     }
@@ -2125,15 +2160,9 @@ class MailController
     {
         header('Content-Type: application/json');
 
-        $remote = $_SERVER['REMOTE_ADDR'] ?? '';
-        $client = $remote;
-        if (in_array($remote, ['127.0.0.1', '::1'], true) && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-            $parts = explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR']);
-            $candidate = trim($parts[0] ?? '');
-            if (filter_var($candidate, FILTER_VALIDATE_IP)) {
-                $client = $candidate;
-            }
-        }
+        // Auditoría 2026-11-30: IP real con ClientIp (antes el PRIMER valor de X-Forwarded-For, que
+        // pone el cliente: «X-Forwarded-For: 127.0.0.1» por Caddy pasaba por localhost).
+        $client = \MuseDockPanel\Security\ClientIp::resolve();
         if (!in_array($client, ['127.0.0.1', '::1'], true)) {
             http_response_code(403);
             echo json_encode(['ok' => false, 'error' => 'localhost only']);

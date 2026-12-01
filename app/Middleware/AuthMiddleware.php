@@ -9,7 +9,26 @@ use MuseDockPanel\View;
 class AuthMiddleware
 {
     private static array $publicPaths = ['/login', '/login/submit', '/login/mfa', '/login/mfa/verify', '/portal'];
-    private static array $apiPrefixes = ['/api/'];
+    /**
+     * Auditoría 2026-11-30: antes pasaba sin sesión cualquier /api/*. Ahora solo las rutas que se
+     * autentican por sí mismas (ApiAuthMiddleware o token propio en el controlador); el resto
+     * de /api/* exige sesión como cualquier página. Al registrar una API nueva sin sesión, añadirla aquí.
+     */
+    private static array $selfAuthApiExact = [
+        '/api/health',          // ApiAuthMiddleware (Bearer de nodo)
+        '/api/domains',         // ApiAuthMiddleware (Bearer de nodo)
+        '/api/pair/request',    // ClusterPairController: ventana de emparejamiento + código
+        '/api/mcp',             // McpController: Bearer propio
+        '/api/mcp/chatgpt',     // ChatGptController: túnel local con OAuth propio
+        '/api/ingress/domains', // IngressController: clave propia
+    ];
+    private static array $selfAuthApiPrefixes = [
+        '/api/cluster/',        // ApiAuthMiddleware (Bearer de nodo)
+        '/api/federation/',     // ApiAuthMiddleware (Bearer de peer)
+        '/api/cf-guard/',       // CfGuardController: token de sonda
+        '/api/internal/',       // MailController::internalSmtpConfig: solo local + Bearer
+        '/api/chatgpt/',        // ChatGptController: OAuth propio
+    ];
 
     public static function handle(): bool
     {
@@ -27,19 +46,23 @@ class AuthMiddleware
             return true;
         }
 
-        // Allow API routes (handled by ApiAuthMiddleware)
-        foreach (self::$apiPrefixes as $prefix) {
+        // APIs que se autentican por sí mismas (ApiAuthMiddleware o el propio controlador)
+        if (in_array($uri, self::$selfAuthApiExact, true)) {
+            return true;
+        }
+        foreach (self::$selfAuthApiPrefixes as $prefix) {
             if (str_starts_with($uri, $prefix)) {
                 return true;
             }
         }
+        $isApi = str_starts_with($uri, '/api/');
 
         // Check auth
         if (!Auth::check()) {
             $isAjax = !empty($_SERVER['HTTP_X_REQUESTED_WITH']) && strtolower($_SERVER['HTTP_X_REQUESTED_WITH']) === 'xmlhttprequest';
             $wantJson = str_contains($_SERVER['HTTP_ACCEPT'] ?? '', 'application/json');
             $isFetch = !empty($_SERVER['HTTP_SEC_FETCH_MODE']) && $_SERVER['HTTP_SEC_FETCH_MODE'] !== 'navigate';
-            if ($isAjax || $wantJson || $isFetch) {
+            if ($isAjax || $wantJson || $isFetch || $isApi) {
                 header('Content-Type: application/json', true, 401);
                 echo json_encode(['ok' => false, 'error' => 'Sesión expirada. Recarga la página.']);
                 exit;
@@ -65,10 +88,12 @@ class AuthMiddleware
                     exit;
                 }
                 Flash::set('error', 'Token CSRF invalido. Recarga la pagina e intenta de nuevo.');
-                $referer = $_SERVER['HTTP_REFERER'] ?? '/';
+                $referer = (string)($_SERVER['HTTP_REFERER'] ?? '/');
                 // Only allow same-origin referer redirects
-                $refererPath = parse_url($referer, PHP_URL_PATH) ?: '/';
-                Router::redirect($refererPath);
+                // Auditoría 2026-11-30: parse_url de «https://x//evil.com» da «//evil.com»;
+                // Router::redirect() ya rechaza «//» y «/\», aquí se valida también.
+                $refererPath = (string)(parse_url($referer, PHP_URL_PATH) ?: '/');
+                Router::redirect(Router::isSafeLocalPath($refererPath) ? $refererPath : '/');
                 return false;
             }
         }

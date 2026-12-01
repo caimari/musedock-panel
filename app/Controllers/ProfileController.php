@@ -102,6 +102,17 @@ class ProfileController
             return;
         }
 
+        // Auditoría 2026-11-30: el email recibe avisos de seguridad; cambiarlo exige la contraseña actual.
+        $admin = Database::fetchOne(
+            "SELECT password_hash FROM panel_admins WHERE id = :id",
+            ['id' => $user['id']]
+        );
+        if (!$admin || !password_verify((string)($_POST['current_password_email'] ?? ''), (string)$admin['password_hash'])) {
+            Flash::set('error', 'La contrasena actual es incorrecta.');
+            Router::redirect('/profile');
+            return;
+        }
+
         Database::update('panel_admins', [
             'email' => $email ?: null,
             'updated_at' => date('Y-m-d H:i:s'),
@@ -143,13 +154,18 @@ class ProfileController
             return;
         }
 
+        $newHash = password_hash($newPassword, PASSWORD_BCRYPT);
         Database::update('panel_admins', [
-            'password_hash' => password_hash($newPassword, PASSWORD_BCRYPT),
+            'password_hash' => $newHash,
             'updated_at' => date('Y-m-d H:i:s'),
         ], 'id = :id', ['id' => $user['id']]);
 
+        // Auditoría 2026-11-30: el sello de credenciales cambia con el hash, así que las demás
+        // sesiones de este admin quedan cerradas en su siguiente petición; esta sigue con id nuevo.
+        Auth::refreshCredentialStamp($newHash);
+
         LogService::log('profile.password', $user['username'], "Password changed");
-        Flash::set('success', 'Contrasena actualizada correctamente.');
+        Flash::set('success', 'Contrasena actualizada correctamente. Las demas sesiones abiertas se han cerrado.');
         Router::redirect('/profile');
     }
 
@@ -191,7 +207,7 @@ class ProfileController
             return;
         }
 
-        if (!MfaService::verifyCode($secret, $code, 1)) {
+        if (!MfaService::verifyCodeOnce((int)$user['id'], $secret, $code, 1)) {
             Flash::set('error', 'Codigo MFA invalido.');
             Router::redirect('/profile');
             return;
@@ -239,7 +255,7 @@ class ProfileController
 
         $secretEnc = (string)($admin['mfa_secret'] ?? '');
         $secret = $secretEnc !== '' ? ReplicationService::decryptPassword($secretEnc) : '';
-        if ($secret === '' || !MfaService::verifyCode($secret, $code, 1)) {
+        if ($secret === '' || !MfaService::verifyCodeOnce((int)$user['id'], $secret, $code, 1)) {
             Flash::set('error', 'Codigo MFA invalido.');
             Router::redirect('/profile');
             return;

@@ -258,7 +258,7 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
             document.getElementById('backupModalTitle').textContent = 'Backup Completado';
             document.getElementById('backupModalIcon').className = 'bi bi-check-circle-fill text-success me-2';
             let html = `<div class="mb-0 py-2 px-3 rounded" style="background:rgba(34,197,94,0.15);border:1px solid rgba(34,197,94,0.3);color:#22c55e;"><i class="bi bi-check-circle me-1"></i> Completado`;
-            if (data.file_size_human) html += ` — <b>${data.file_size_human}</b>`;
+            if (data.file_size_human) html += ` — <b>${window.panelEsc(data.file_size_human)}</b>`;
             html += `</div>`;
             document.getElementById('backupResult').innerHTML = html;
             document.getElementById('backupResult').style.display = '';
@@ -269,7 +269,7 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
             bar.classList.add('bg-danger');
             document.getElementById('backupModalTitle').textContent = 'Error';
             document.getElementById('backupModalIcon').className = 'bi bi-x-circle-fill text-danger me-2';
-            document.getElementById('backupResult').innerHTML = `<div class="mb-0 py-2 px-3 rounded" style="background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.3);color:#ef4444;"><i class="bi bi-x-circle me-1"></i> ${data.current_task}</div>`;
+            document.getElementById('backupResult').innerHTML = `<div class="mb-0 py-2 px-3 rounded" style="background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.3);color:#ef4444;"><i class="bi bi-x-circle me-1"></i> ${window.panelEsc(data.current_task)}</div>`;
             document.getElementById('backupResult').style.display = '';
             document.getElementById('backupModalFooter').style.display = '';
             stopTimers();
@@ -324,6 +324,9 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
     // ── Remote Backups ────────────────────────────────────────────
 
     window.loadRemoteBackups = async function() {
+        // Auditoría 2026-11-30: datos del nodo/peer remoto escapados; los botones llevan
+        // data-* y se enlazan con addEventListener (nada de valores dentro de onclick).
+        const esc = window.panelEsc;
         const rawValue = document.getElementById('remoteNodeSelect')?.value;
         if (!rawValue) {
             SwalDark.fire('', 'Selecciona un destino primero.', 'info');
@@ -347,7 +350,7 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
             const data = await resp.json();
 
             if (!data.ok) {
-                container.innerHTML = `<div class="p-4 text-center"><span class="text-danger"><i class="bi bi-x-circle me-1"></i>${data.error}</span></div>`;
+                container.innerHTML = `<div class="p-4 text-center"><span class="text-danger"><i class="bi bi-x-circle me-1"></i>${esc(data.error)}</span></div>`;
                 return;
             }
 
@@ -367,23 +370,25 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
                 const sizeStr = formatSize(bk.disk_size || bk.file_size || 0);
 
                 html += '<tr>';
-                html += `<td class="ps-3"><i class="bi bi-server me-1" style="color:#a78bfa;"></i><strong>${bk.username || ''}</strong>`;
+                html += `<td class="ps-3"><i class="bi bi-server me-1" style="color:#a78bfa;"></i><strong>${esc(bk.username || '')}</strong>`;
                 if (isAuto) html += ' <span class="badge ms-1" style="background:rgba(167,139,250,0.15);color:#a78bfa;font-size:0.7em;">auto</span>';
-                html += `<br><small class="text-muted">${bk.domain || ''}</small></td>`;
-                html += `<td><small>${dateStr}</small></td>`;
-                html += `<td>${sizeStr}</td>`;
+                html += `<br><small class="text-muted">${esc(bk.domain || '')}</small></td>`;
+                html += `<td><small>${esc(dateStr)}</small></td>`;
+                html += `<td>${esc(sizeStr)}</td>`;
                 html += '<td>';
                 if (bk.has_files) html += `<span class="badge" style="background:rgba(34,197,94,0.15);color:#22c55e;"><i class="bi bi-folder me-1"></i>${scope}</span> `;
-                if ((bk.db_count || 0) > 0) html += `<span class="badge" style="background:rgba(56,189,248,0.15);color:#38bdf8;"><i class="bi bi-database me-1"></i>${bk.db_count} BD</span>`;
+                if ((bk.db_count || 0) > 0) html += `<span class="badge" style="background:rgba(56,189,248,0.15);color:#38bdf8;"><i class="bi bi-database me-1"></i>${esc(bk.db_count)} BD</span>`;
                 html += '</td>';
                 html += '<td class="text-end pe-3">';
-                html += `<button class="btn btn-outline-success btn-sm" title="Recuperar a local" onclick="fetchRemoteBackup('${targetType}', ${targetId}, '${bk.dir_name}')"><i class="bi bi-cloud-download"></i></button> `;
-                html += `<button class="btn btn-outline-danger btn-sm" title="Eliminar" onclick="deleteRemoteBackup('${targetType}', ${targetId}, '${bk.dir_name}', '${bk.username || ''}')"><i class="bi bi-trash"></i></button>`;
+                html += `<button type="button" class="btn btn-outline-success btn-sm js-remote-fetch" title="Recuperar a local" data-dir="${esc(bk.dir_name || '')}"><i class="bi bi-cloud-download"></i></button> `;
+                html += `<button type="button" class="btn btn-outline-danger btn-sm js-remote-delete" title="Eliminar" data-dir="${esc(bk.dir_name || '')}" data-user="${esc(bk.username || '')}"><i class="bi bi-trash"></i></button>`;
                 html += '</td></tr>';
             }
 
             html += '</tbody></table>';
             container.innerHTML = html;
+            container.querySelectorAll('.js-remote-fetch').forEach(b => b.addEventListener('click', () => fetchRemoteBackup(targetType, targetId, b.dataset.dir)));
+            container.querySelectorAll('.js-remote-delete').forEach(b => b.addEventListener('click', () => deleteRemoteBackup(targetType, targetId, b.dataset.dir, b.dataset.user)));
         } catch (e) {
             container.innerHTML = `<div class="p-4 text-center"><span class="text-danger"><i class="bi bi-x-circle me-1"></i>Error de conexion</span></div>`;
         } finally {
@@ -412,7 +417,7 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
         let selectHtml = '<div class="text-start mb-3"><label class="form-label small">Destino</label><select id="swal-target" class="form-select form-select-sm" style="background:#0f172a;border-color:#334155;color:#e2e8f0;">';
         selectHtml += '<option value="">Seleccionar destino...</option>';
         for (const [key, name] of Object.entries(nodeOptions)) {
-            selectHtml += `<option value="${key}">${name}</option>`;
+            selectHtml += `<option value="${window.panelEsc(key)}">${window.panelEsc(name)}</option>`;
         }
         selectHtml += '</select></div>';
         selectHtml += '<div id="swal-method-row" class="text-start mb-2" style="display:none;"><label class="form-label small">Metodo de transferencia</label><select id="swal-method" class="form-select form-select-sm" style="background:#0f172a;border-color:#334155;color:#e2e8f0;">';
@@ -422,7 +427,7 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
 
         SwalDark.fire({
             title: 'Transferir backup',
-            html: 'Backup: <strong>' + dirName + '</strong><br><br>' + selectHtml,
+            html: 'Backup: <strong>' + window.panelEsc(dirName) + '</strong><br><br>' + selectHtml,
             showCancelButton: true,
             confirmButtonText: 'Transferir',
             cancelButtonText: 'Cancelar',
@@ -485,10 +490,12 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
     }
 
     function getTransferProgressHtml(percent, message, nodeName, fileSizeHuman) {
+        const esc = window.panelEsc;
+        percent = Number(percent) || 0;
         return `
             <div class="mb-3 text-start">
                 <div class="d-flex justify-content-between mb-1">
-                    <small style="color:#94a3b8;">${message}</small>
+                    <small style="color:#94a3b8;">${esc(message)}</small>
                     <small style="color:#38bdf8;">${percent}%</small>
                 </div>
                 <div class="progress" style="height: 20px; background: #1e293b;">
@@ -496,8 +503,8 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
                          role="progressbar" style="width: ${percent}%"></div>
                 </div>
             </div>
-            ${nodeName ? `<small style="color:#64748b;">Nodo: ${nodeName}</small>` : ''}
-            ${fileSizeHuman ? `<small class="ms-2" style="color:#64748b;">Tamano: ${fileSizeHuman}</small>` : ''}
+            ${nodeName ? `<small style="color:#64748b;">Nodo: ${esc(nodeName)}</small>` : ''}
+            ${fileSizeHuman ? `<small class="ms-2" style="color:#64748b;">Tamano: ${esc(fileSizeHuman)}</small>` : ''}
         `;
     }
 
@@ -519,8 +526,8 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
                 await SwalDark.fire({
                     icon: 'success',
                     title: 'Transferido',
-                    html: `Backup transferido a <strong>${data.node_name || ''}</strong>` +
-                          (data.file_size_human ? ` (${data.file_size_human})` : ''),
+                    html: `Backup transferido a <strong>${window.panelEsc(data.node_name || '')}</strong>` +
+                          (data.file_size_human ? ` (${window.panelEsc(data.file_size_human)})` : ''),
                     confirmButtonText: 'OK',
                 });
 
@@ -563,7 +570,7 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
     window.fetchRemoteBackup = async function(targetType, targetId, backupName) {
         const result = await SwalDark.fire({
             title: 'Recuperar backup?',
-            html: 'Se descargara <strong>' + backupName + '</strong> del servidor remoto y se guardara localmente.' +
+            html: 'Se descargara <strong>' + window.panelEsc(backupName) + '</strong> del servidor remoto y se guardara localmente.' +
                   (targetType === 'peer' ? '<br><small class="text-muted">Transferencia via SSH (rsync)</small>' : ''),
             icon: 'question',
             showCancelButton: true,
@@ -598,7 +605,7 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
     window.deleteRemoteBackup = async function(targetType, targetId, backupName, username) {
         const result = await SwalDark.fire({
             title: 'Eliminar backup remoto?',
-            html: 'Se eliminara <strong>' + backupName + '</strong> (' + username + ') del servidor remoto.<br><br><span style="color:#ef4444;">Esta accion es irreversible.</span>',
+            html: 'Se eliminara <strong>' + window.panelEsc(backupName) + '</strong> (' + window.panelEsc(username) + ') del servidor remoto.<br><br><span style="color:#ef4444;">Esta accion es irreversible.</span>',
             icon: 'warning',
             showCancelButton: true,
             confirmButtonText: 'Si, eliminar',
@@ -631,7 +638,7 @@ $hasRemoteTargets = $hasNodes || $hasFederationPeers;
 function deleteBackup(dirName, username, date) {
     SwalDark.fire({
         title: 'Eliminar backup?',
-        html: 'Se eliminara el backup de <strong>' + username + '</strong> del <strong>' + date + '</strong>.<br><br>' +
+        html: 'Se eliminara el backup de <strong>' + window.panelEsc(username) + '</strong> del <strong>' + window.panelEsc(date) + '</strong>.<br><br>' +
               '<span style="color:#ef4444;">Esta accion es irreversible.</span><br><br>' +
               'Ingresa tu contrasena de administrador para confirmar:',
         icon: 'warning',

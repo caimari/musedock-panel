@@ -278,7 +278,8 @@ function cronDeleteConfirm(e, form, user, command) {
     var shortCmd = command.length > 80 ? command.substring(0, 80) + '...' : command;
     SwalDark.fire({
         title: 'Eliminar cron job?',
-        html: '<div class="text-start"><small class="text-muted">Usuario:</small> <code>' + user + '</code><br><small class="text-muted">Comando:</small><br><code style="font-size:0.75rem;word-break:break-all;">' + shortCmd + '</code></div>',
+        // Auditoría 2026-11-30: usuario y comando del cron escapados en el HTML del modal.
+        html: '<div class="text-start"><small class="text-muted">Usuario:</small> <code>' + window.panelEsc(user) + '</code><br><small class="text-muted">Comando:</small><br><code style="font-size:0.75rem;word-break:break-all;">' + window.panelEsc(shortCmd) + '</code></div>',
         icon: 'warning',
         showCancelButton: true,
         confirmButtonText: '<i class="bi bi-trash me-1"></i> Eliminar',

@@ -25,8 +25,12 @@ final class SensitiveFilesService
     public const ROOT_FILES = ['/.env', '/.env.*', '/composer.json', '/composer.lock', '/package.json', '/package-lock.json',
         '/yarn.lock', '/artisan', '/phpunit.xml', '/phpunit.xml.dist', '/docker-compose.yml', '/Dockerfile'];
 
-    /** Extensiones que no se sirven en ninguna carpeta (volcados, bases de datos locales, logs). */
-    public const EXTENSIONS = ['*.sql', '*.sql.gz', '*.sql.zip', '*.sql.bz2', '*.sqlite', '*.sqlite3', '*.log', '*.log.gz', '*.log.1', '*.dump'];
+    /**
+     * Extensiones que no se sirven en ninguna carpeta (volcados, bases de datos locales, logs, y licencias/claves de
+     * apps PHP de terceros: *.lic y *.pek de Kanrit WebTV en telehub.tv/config, descargables hasta 2026-12-01).
+     */
+    public const EXTENSIONS = ['*.sql', '*.sql.gz', '*.sql.zip', '*.sql.bz2', '*.sqlite', '*.sqlite3', '*.log', '*.log.gz', '*.log.1', '*.dump',
+        '*.lic', '*.pek'];
 
     /** Docroots con el bloqueo activado (lista hosting_sensitive_roots; «*» = todos). */
     public static function roots(): array

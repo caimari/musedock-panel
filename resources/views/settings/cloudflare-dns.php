@@ -295,6 +295,9 @@ $gOpen = $gMode !== 'off' || !empty($guardLog);
 </div>
 
 <script>
+// Auditoría 2026-11-30: todo dato de Cloudflare (zonas, registros, errores) se escapa antes de
+// ir a innerHTML/atributos; los onclick leen data-* en vez de interpolar valores en el JS.
+const esc = window.panelEsc;
 let currentZoneId = '';
 let currentZoneName = '';
 let currentAccountIdx = 0;
@@ -349,7 +352,7 @@ function loadZones() {
         .then(r => r.json())
         .then(data => {
             if (!data.ok) {
-                list.innerHTML = `<div class="text-danger p-3"><i class="bi bi-exclamation-triangle me-1"></i>${data.error}</div>`;
+                list.innerHTML = `<div class="text-danger p-3"><i class="bi bi-exclamation-triangle me-1"></i>${esc(data.error)}</div>`;
                 return;
             }
             if (!data.zones.length) {
@@ -359,14 +362,14 @@ function loadZones() {
             list.innerHTML = data.zones.map(z => `
                 <a href="#" class="list-group-item list-group-item-action bg-transparent d-flex justify-content-between align-items-center py-2"
                    style="border-color:#334155;color:#e2e8f0;"
-                   data-zone-id="${z.id}" data-zone-name="${z.name}"
-                   onclick="event.preventDefault(); selectZone('${z.id}', '${z.name}', this)">
+                   data-zone-id="${esc(z.id)}" data-zone-name="${esc(z.name)}"
+                   onclick="event.preventDefault(); selectZone(this.dataset.zoneId, this.dataset.zoneName, this)">
                     <div>
-                        <i class="bi bi-globe me-1 text-info"></i>${z.name}
+                        <i class="bi bi-globe me-1 text-info"></i>${esc(z.name)}
                     </div>
                     <div>
-                        <span class="badge bg-dark" style="font-size:0.65rem;">${z.plan}</span>
-                        <span class="badge ${z.status === 'active' ? 'bg-success' : 'bg-secondary'}" style="font-size:0.65rem;">${z.status}</span>
+                        <span class="badge bg-dark" style="font-size:0.65rem;">${esc(z.plan)}</span>
+                        <span class="badge ${z.status === 'active' ? 'bg-success' : 'bg-secondary'}" style="font-size:0.65rem;">${esc(z.status)}</span>
                     </div>
                 </a>
             `).join('');
@@ -375,13 +378,13 @@ function loadZones() {
             if (autoSelectDomain) {
                 const match = data.zones.find(z => z.name === autoSelectDomain);
                 if (match) {
-                    const el = list.querySelector(`[data-zone-name="${autoSelectDomain}"]`);
+                    const el = Array.from(list.querySelectorAll('[data-zone-name]')).find(a => a.dataset.zoneName === autoSelectDomain) || null;
                     selectZone(match.id, match.name, el);
                 }
             }
         })
         .catch(err => {
-            list.innerHTML = `<div class="text-danger p-3">Error: ${err.message}</div>`;
+            list.innerHTML = `<div class="text-danger p-3">Error: ${esc(err.message)}</div>`;
         });
 }
 
@@ -411,7 +414,7 @@ function loadRecords(zoneId, zoneName) {
         .then(data => {
             document.getElementById('recordsLoading').style.display = 'none';
             if (!data.ok) {
-                document.getElementById('noZoneSelected').innerHTML = `<div class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>${data.error}</div>`;
+                document.getElementById('noZoneSelected').innerHTML = `<div class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>${esc(data.error)}</div>`;
                 document.getElementById('noZoneSelected').style.display = '';
                 return;
             }
@@ -424,11 +427,12 @@ function loadRecords(zoneId, zoneName) {
                 tbody.innerHTML = data.records.map(r => {
                     const isProxyable = ['A', 'AAAA', 'CNAME'].includes(r.type);
                     const shortName = r.name.replace('.' + zoneName, '').replace(zoneName, '@');
-                    const escapedName = shortName.replace(/'/g, "\\'");
+                    // Datos en data-* (escapados); el handler es fijo y los lee con this.dataset.
+                    const dataAttrs = `data-id="${esc(r.id)}" data-name="${esc(shortName)}" data-type="${esc(r.type)}"`;
                     const proxyIcon = !isProxyable ? '<span class="text-muted">—</span>' :
                         (r.proxied
-                            ? `<i class="bi bi-cloud-fill" style="color:#f97316;cursor:pointer;" title="Proxied — click to disable" onclick="confirmToggleProxy('${r.id}', false, '${escapedName}', '${r.type}')"></i>`
-                            : `<i class="bi bi-cloud" style="color:#94a3b8;cursor:pointer;" title="DNS Only — click to enable" onclick="confirmToggleProxy('${r.id}', true, '${escapedName}', '${r.type}')"></i>`);
+                            ? `<i class="bi bi-cloud-fill" style="color:#f97316;cursor:pointer;" title="Proxied — click to disable" ${dataAttrs} onclick="confirmToggleProxy(this.dataset.id, false, this.dataset.name, this.dataset.type)"></i>`
+                            : `<i class="bi bi-cloud" style="color:#94a3b8;cursor:pointer;" title="DNS Only — click to enable" ${dataAttrs} onclick="confirmToggleProxy(this.dataset.id, true, this.dataset.name, this.dataset.type)"></i>`);
 
                     const ttlText = r.ttl === 1 ? 'Auto' : (r.ttl >= 3600 ? (r.ttl/3600)+'h' : (r.ttl >= 60 ? (r.ttl/60)+'m' : r.ttl+'s'));
                     const shortContent = r.content.length > 50 ? r.content.substring(0, 47) + '...' : r.content;
@@ -439,15 +443,15 @@ function loadRecords(zoneId, zoneName) {
                     }[r.type] || 'bg-secondary';
 
                     return `<tr>
-                        <td class="ps-3"><input type="checkbox" class="form-check-input row-check" value="${r.id}" data-name="${r.name}" data-type="${r.type}" data-proxyable="${isProxyable}" onchange="updateBulkBar()"></td>
-                        <td><span class="badge ${typeBadge}" style="font-size:0.7rem;">${r.type}</span></td>
-                        <td><code style="font-size:0.8rem;">${shortName}</code></td>
-                        <td><small class="text-muted" title="${r.content}">${shortContent}</small></td>
-                        <td><small class="text-muted">${ttlText}</small></td>
+                        <td class="ps-3"><input type="checkbox" class="form-check-input row-check" value="${esc(r.id)}" data-name="${esc(r.name)}" data-type="${esc(r.type)}" data-proxyable="${isProxyable}" onchange="updateBulkBar()"></td>
+                        <td><span class="badge ${typeBadge}" style="font-size:0.7rem;">${esc(r.type)}</span></td>
+                        <td><code style="font-size:0.8rem;">${esc(shortName)}</code></td>
+                        <td><small class="text-muted" title="${esc(r.content)}">${esc(shortContent)}</small></td>
+                        <td><small class="text-muted">${esc(ttlText)}</small></td>
                         <td class="text-center">${proxyIcon}</td>
                         <td>
-                            <button class="btn btn-outline-light btn-sm py-0 px-1" onclick="editRecordById('${r.id}')" title="Edit"><i class="bi bi-pencil" style="font-size:0.7rem;"></i></button>
-                            <button class="btn btn-outline-danger btn-sm py-0 px-1" onclick="deleteRecord('${r.id}', '${escapedName}')" title="Delete"><i class="bi bi-trash" style="font-size:0.7rem;"></i></button>
+                            <button class="btn btn-outline-light btn-sm py-0 px-1" ${dataAttrs} onclick="editRecordById(this.dataset.id)" title="Edit"><i class="bi bi-pencil" style="font-size:0.7rem;"></i></button>
+                            <button class="btn btn-outline-danger btn-sm py-0 px-1" ${dataAttrs} onclick="deleteRecord(this.dataset.id, this.dataset.name)" title="Delete"><i class="bi bi-trash" style="font-size:0.7rem;"></i></button>
                         </td>
                     </tr>`;
                 }).join('');
@@ -456,7 +460,7 @@ function loadRecords(zoneId, zoneName) {
         })
         .catch(err => {
             document.getElementById('recordsLoading').style.display = 'none';
-            document.getElementById('noZoneSelected').innerHTML = `<div class="text-danger">Error: ${err.message}</div>`;
+            document.getElementById('noZoneSelected').innerHTML = `<div class="text-danger">Error: ${esc(err.message)}</div>`;
             document.getElementById('noZoneSelected').style.display = '';
         });
 }
@@ -514,7 +518,7 @@ function bulkDelete() {
     const selected = getSelectedInfo();
     if (!selected.length) return;
 
-    const list = selected.map(s => `<code>${s.type} ${s.name}</code>`).join('<br>');
+    const list = selected.map(s => `<code>${esc(s.type)} ${esc(s.name)}</code>`).join('<br>');
 
     SwalDark.fire({
         title: `Eliminar ${selected.length} registro${selected.length > 1 ? 's' : ''}?`,
@@ -539,7 +543,7 @@ function bulkProxy(enable) {
     }
 
     const action = enable ? 'proxy_on' : 'proxy_off';
-    const list = selected.map(s => `<code>${s.type} ${s.name}</code>`).join('<br>');
+    const list = selected.map(s => `<code>${esc(s.type)} ${esc(s.name)}</code>`).join('<br>');
     const desc = enable
         ? 'El trafico pasara por Cloudflare (proxy activo, IP oculta).'
         : 'El trafico ira directo al servidor (DNS Only, Caddy generara SSL).';
@@ -611,7 +615,7 @@ function bulkEdit() {
     const records = selected.map(s => currentRecords.find(r => r.id === s.id)).filter(Boolean);
     const list = records.map(r => {
         const sn = r.name.replace('.' + currentZoneName, '').replace(currentZoneName, '@');
-        return `<code>${r.type} ${sn}</code> → <small class="text-muted">${r.content.length > 30 ? r.content.substring(0,27)+'...' : r.content}</small>`;
+        return `<code>${esc(r.type)} ${esc(sn)}</code> → <small class="text-muted">${esc(r.content.length > 30 ? r.content.substring(0,27)+'...' : r.content)}</small>`;
     }).join('<br>');
 
     SwalDark.fire({
@@ -764,7 +768,7 @@ function confirmToggleProxy(recordId, proxied, recordName, recordType) {
 
     SwalDark.fire({
         title: action,
-        html: `<p><strong>${recordType}</strong> <code>${recordName}</code></p>
+        html: `<p><strong>${esc(recordType)}</strong> <code>${esc(recordName)}</code></p>
                <p class="small text-muted mb-0">${desc}</p>`,
         icon: 'question',
         showCancelButton: true,
@@ -811,11 +815,11 @@ function buildRecordFormHtml(type, name, content, ttl, proxied) {
             </div>
             <div class="col-6">
                 <label class="form-label small text-muted mb-1">Name</label>
-                <input type="text" id="recName" class="form-control form-control-sm" value="${name.replace(/"/g,'&quot;')}" placeholder="@ or subdomain" style="${inputStyle}">
+                <input type="text" id="recName" class="form-control form-control-sm" value="${esc(name)}" placeholder="@ or subdomain" style="${inputStyle}">
             </div>
             <div class="col-12">
                 <label class="form-label small text-muted mb-1">Content</label>
-                <input type="text" id="recContent" class="form-control form-control-sm" value="${content.replace(/"/g,'&quot;')}" placeholder="IP or value" style="${inputStyle}">
+                <input type="text" id="recContent" class="form-control form-control-sm" value="${esc(content)}" placeholder="IP or value" style="${inputStyle}">
             </div>
             <div class="col-6">
                 <label class="form-label small text-muted mb-1">TTL</label>
@@ -934,7 +938,7 @@ function submitRecord(recordId, data) {
 function deleteRecord(recordId, name) {
     SwalDark.fire({
         title: 'Delete DNS Record?',
-        html: `<code>${name}</code>`,
+        html: `<code>${esc(name)}</code>`,
         icon: 'warning',
         showCancelButton: true,
         confirmButtonText: 'Delete',

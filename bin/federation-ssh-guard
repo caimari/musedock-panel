@@ -131,6 +131,15 @@ case "${ARGS[0]}" in
                 --*) deny "rsync: opcion larga no permitida ($o)" ;;
                 -[A-Za-z0-9.]*)
                     [[ "$o" =~ ^-[A-Za-z0-9.]+$ ]] || deny "rsync: opcion corta invalida"
+                    # Auditoría 2026-11-30: K (--keep-dirlinks) sigue enlaces de directorio del
+                    # destino y permite escribir fuera de /var/www/vhosts; L (--copy-links) los
+                    # resuelve. Solo se miran las letras ANTES de «e»: lo que va detrás de «e»
+                    # son capacidades del protocolo (ahí «L» significa otra cosa).
+                    SHORT="${o#-}"
+                    SHORT="${SHORT%%e*}"
+                    case "$SHORT" in
+                        *K*|*L*) deny "rsync: opcion corta no permitida ($o)" ;;
+                    esac
                     ;;
                 *) deny "rsync: argumento inesperado ($o)" ;;
             esac

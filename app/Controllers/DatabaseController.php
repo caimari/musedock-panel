@@ -9,6 +9,7 @@ use MuseDockPanel\Settings;
 use MuseDockPanel\View;
 use MuseDockPanel\Security\TlsClient;
 use MuseDockPanel\Services\ClusterService;
+use MuseDockPanel\Services\DatabaseService;
 use MuseDockPanel\Services\LogService;
 use MuseDockPanel\Services\ReplicationService;
 use MuseDockPanel\Services\SystemService;
@@ -318,8 +319,17 @@ class DatabaseController
 
         $dbType = $db['db_type'] ?? 'mysql';
 
+        // Auditoría 2026-11-30: nombres validados antes de meterlos en SQL como root.
+        if (!self::isDroppableName((string)$db['db_name']) || !self::isDroppableName((string)$db['db_user'])) {
+            Flash::set('error', 'Nombre de base de datos o usuario con caracteres no permitidos: elimínala a mano.');
+            Router::redirect('/databases');
+            return;
+        }
+
         if ($dbType === 'pgsql') {
-            $sqlDropDb = sprintf("DROP DATABASE IF EXISTS %s;", escapeshellarg($db['db_name']));
+            // Auditoría 2026-11-30: antes escapeshellarg como cita SQL ('x' es un literal, no
+            // un identificador): el DROP fallaba siempre. Ahora identificador entre comillas dobles.
+            $sqlDropDb = sprintf("DROP DATABASE IF EXISTS %s;", DatabaseService::pgIdent((string)$db['db_name']));
             $cmdDropDb = 'sudo -u postgres psql -c ' . escapeshellarg($sqlDropDb) . ' 2>&1';
             $outputDropDb = shell_exec($cmdDropDb);
 
@@ -330,7 +340,7 @@ class DatabaseController
                 return;
             }
 
-            $sqlDropUser = sprintf("DROP USER IF EXISTS %s;", escapeshellarg($db['db_user']));
+            $sqlDropUser = sprintf("DROP USER IF EXISTS %s;", DatabaseService::pgIdent((string)$db['db_user']));
             $cmdDropUser = 'sudo -u postgres psql -c ' . escapeshellarg($sqlDropUser) . ' 2>&1';
             $outputDropUser = shell_exec($cmdDropUser);
 
@@ -355,7 +365,7 @@ class DatabaseController
             $sqlFlush = "FLUSH PRIVILEGES;";
 
             $fullSql = $sqlDrop . ' ' . $sqlDropUser . ' ' . $sqlFlush;
-            $cmd = $mysqlCmd . ' -e ' . escapeshellarg($fullSql) . ' 2>&1';
+            $cmd = $mysqlCmd . DatabaseService::mysqlSandboxArg() . ' -e ' . escapeshellarg($fullSql) . ' 2>&1';
             $output = shell_exec($cmd);
 
             if ($output !== null && stripos($output, 'ERROR') !== false) {
@@ -429,6 +439,20 @@ class DatabaseController
             return;
         }
 
+        // Auditoría 2026-11-30: el usuario y la contraseña iban a SQL ejecutado como root con
+        // un escape incompleto. Usuario: solo letras, números y _ (máx. 32). Contraseña: sin
+        // caracteres de control y de longitud acotada; además se escapa bien (\ y ').
+        if ($newDbUser !== '' && !DatabaseService::isSafeName($newDbUser, 32)) {
+            Flash::set('error', 'El usuario solo puede contener letras, numeros y guion bajo (maximo 32).');
+            Router::redirect($redirectTo);
+            return;
+        }
+        if ($newDbPass !== '' && (strlen($newDbPass) > 128 || preg_match('/[\x00-\x1F\x7F]/', $newDbPass))) {
+            Flash::set('error', 'La contrasena no puede tener caracteres de control ni mas de 128 caracteres.');
+            Router::redirect($redirectTo);
+            return;
+        }
+
         $dbType = $db['db_type'] ?? 'mysql';
         $oldDbUser = $db['db_user'];
         $dbName = $db['db_name'];
@@ -476,7 +500,7 @@ class DatabaseController
                     $this->quoteLiteral($oldDbUser),
                     $this->quoteLiteral($newDbUser)
                 );
-                $output = shell_exec($mysqlCmd . ' -e ' . escapeshellarg($sql) . ' 2>&1');
+                $output = shell_exec($mysqlCmd . DatabaseService::mysqlSandboxArg() . ' -e ' . escapeshellarg($sql) . ' 2>&1');
                 if ($output !== null && stripos($output, 'ERROR') !== false) {
                     Flash::set('error', 'Error al renombrar usuario MySQL: ' . $output);
                     Router::redirect($redirectTo);
@@ -494,7 +518,7 @@ class DatabaseController
                     $this->quoteLiteral($newDbPass)
                 );
                 // SQL con la contraseña por stdin (no en la línea de comandos, visible con ps)
-                $output = \MuseDockPanel\Services\DatabaseService::runWithStdin($mysqlCmd . ' 2>&1', $sql . "\n");
+                $output = \MuseDockPanel\Services\DatabaseService::runWithStdin($mysqlCmd . DatabaseService::mysqlSandboxArg() . ' 2>&1', $sql . "\n");
                 if ($output !== null && stripos($output, 'ERROR') !== false) {
                     Flash::set('error', 'Error al cambiar contrasena MySQL: ' . $output);
                     Router::redirect($redirectTo);
@@ -548,6 +572,12 @@ class DatabaseController
             Router::redirect('/databases');
             return;
         }
+        // Auditoría 2026-11-30: el nombre iba a SQL citado con escapeshellarg; ahora se valida.
+        if (!self::isDroppableName($dbName) || !in_array($dbType, ['pgsql', 'mysql'], true)) {
+            Flash::set('error', 'Nombre o tipo de base de datos no valido.');
+            Router::redirect('/databases');
+            return;
+        }
 
         // Check not already registered
         $existing = Database::fetchOne("SELECT id FROM hosting_databases WHERE db_name = :n", ['n' => $dbName]);
@@ -569,7 +599,7 @@ class DatabaseController
         if ($dbType === 'pgsql') {
             $ownerQuery = sprintf(
                 "sudo -u postgres psql -p 5432 -t -A -c %s 2>/dev/null",
-                escapeshellarg("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = " . escapeshellarg($dbName))
+                escapeshellarg("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '" . str_replace("'", "''", $dbName) . "'")
             );
             $detectedOwner = trim((string)shell_exec($ownerQuery));
             if (!empty($detectedOwner)) {
@@ -887,7 +917,8 @@ class DatabaseController
             $cmd = sprintf(
                 'gunzip -c %s | %s %s 2>&1',
                 escapeshellarg($filepath),
-                $mysqlCmd,
+                // Auditoría 2026-11-30: cliente en sandbox (el volcado no puede ejecutar \!).
+                $mysqlCmd . DatabaseService::mysqlSandboxArg(),
                 escapeshellarg($dbName)
             );
         }
@@ -1358,6 +1389,13 @@ class DatabaseController
 
     private function quoteLiteral(string $value): string
     {
-        return "'" . str_replace("'", "\\'", $value) . "'";
+        // Auditoría 2026-11-30: antes no escapaba \ (un valor acabado en \ rompía la cita).
+        return DatabaseService::mysqlLiteral($value);
+    }
+
+    /** Nombre de base/usuario aceptable para DROP (se cita igualmente como identificador). */
+    private static function isDroppableName(string $name): bool
+    {
+        return preg_match('/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/', $name) === 1;
     }
 }

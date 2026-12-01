@@ -343,7 +343,8 @@ function caddyDeleteConfirm(e, form, routeId, hosts) {
     }
     S.fire({
         title: 'Eliminar ruta de Caddy?',
-        html: '<div class="text-start"><small class="text-muted">Route ID:</small> <code>' + routeId + '</code><br><small class="text-muted">Dominios:</small> <code>' + hosts + '</code></div><br><div style="color:#ef4444;font-weight:600;">Los dominios dejaran de funcionar inmediatamente.</div>',
+        // Auditoría 2026-11-30: id de ruta y dominios escapados en el HTML del modal.
+        html: '<div class="text-start"><small class="text-muted">Route ID:</small> <code>' + window.panelEsc(routeId) + '</code><br><small class="text-muted">Dominios:</small> <code>' + window.panelEsc(hosts) + '</code></div><br><div style="color:#ef4444;font-weight:600;">Los dominios dejaran de funcionar inmediatamente.</div>',
         icon: 'error',
         showCancelButton: true,
         confirmButtonText: '<i class="bi bi-trash me-1"></i> Eliminar',

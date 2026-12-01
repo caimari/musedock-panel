@@ -13,6 +13,8 @@ use MuseDockPanel\Services\LogService;
 use MuseDockPanel\Services\ClusterService;
 use MuseDockPanel\Services\FederationService;
 use MuseDockPanel\Services\ReplicationService;
+use MuseDockPanel\Services\DatabaseService;
+use MuseDockPanel\Services\UserExecService;
 
 class BackupController
 {
@@ -443,26 +445,24 @@ class BackupController
 
         // Restore files
         if ($restoreFiles && file_exists($backupPath . '/files.tar.gz')) {
-            $cmd = sprintf(
-                'tar xzf %s -C %s 2>&1',
-                escapeshellarg($backupPath . '/files.tar.gz'),
-                escapeshellarg($homeDir)
-            );
-            $output = shell_exec($cmd);
-            if (!empty($output)) {
-                $errors[] = "Advertencia al extraer archivos: {$output}";
-            }
-
-            // Fix ownership — full home dir if scope was full, otherwise just httpdocs
+            // Auditoría 2026-11-30: antes tar como root dentro del home y `chown -R .../httpdocs/`
+            // (la barra final sigue el enlace si el cliente cambia httpdocs por un enlace a /).
+            // Ahora se extrae COMO EL USUARIO (archivo por stdin, sin dueños ni permisos del tar)
+            // y el chown es -R -P, sin barra final y solo si no es un enlace.
             $scope = $meta['scope'] ?? 'httpdocs';
-            $chownTarget = ($scope === 'full') ? $homeDir : $homeDir . '/httpdocs/';
-            $cmd = sprintf(
-                'chown -R %s:%s %s 2>&1',
-                escapeshellarg($username),
-                escapeshellarg($username),
-                escapeshellarg($chownTarget)
-            );
-            shell_exec($cmd);
+            $chownTarget = ($scope === 'full') ? rtrim($homeDir, '/') : rtrim($homeDir, '/') . '/httpdocs';
+            $username = (string)$account['username'];
+            // Lo que hubiera de root dentro pasa al usuario antes (si no, no podría sobrescribirlo)
+            if (is_dir($chownTarget)) {
+                UserExecService::chownTree($username, $chownTarget, $homeDir, $username);
+            }
+            $res = UserExecService::extractTar($username, $backupPath . '/files.tar.gz', $homeDir, $homeDir, true, [], null);
+            if (!$res['ok'] || trim($res['out']) !== '') {
+                $errors[] = 'Advertencia al extraer archivos: ' . substr(trim($res['out']), 0, 500);
+            }
+            if (is_dir($chownTarget) && !UserExecService::chownTree($username, $chownTarget, $homeDir, $username)) {
+                $errors[] = 'No se pudo ajustar el propietario de ' . $chownTarget . ' (enlace simbolico o fuera del hosting).';
+            }
         }
 
         // Restore databases
@@ -481,27 +481,18 @@ class BackupController
                         }
                     }
 
+                    // Auditoría 2026-11-30: el volcado puede venir de otro nodo; se importa con el
+                    // cliente en sandbox (mysql) o en modo restringido (psql): sin `\!` ni ficheros.
                     if ($dbType === 'mysql') {
                         $mysqlCmd = $this->buildMysqlCommand();
                         if ($mysqlCmd) {
-                            $cmd = sprintf(
-                                '%s %s < %s 2>&1',
-                                $mysqlCmd,
-                                escapeshellarg($dbName),
-                                escapeshellarg($sqlFile)
-                            );
-                            $output = shell_exec($cmd);
+                            $output = DatabaseService::importMysqlDump($mysqlCmd, $dbName, $sqlFile)['out'];
                             if (!empty($output) && stripos($output, 'ERROR') !== false) {
                                 $errors[] = "Error al importar {$dbName}: {$output}";
                             }
                         }
                     } elseif ($dbType === 'pgsql') {
-                        $cmd = sprintf(
-                            'sudo -u postgres psql %s < %s 2>&1',
-                            escapeshellarg($dbName),
-                            escapeshellarg($sqlFile)
-                        );
-                        $output = shell_exec($cmd);
+                        $output = DatabaseService::importPgDump($dbName, $sqlFile)['out'];
                         if (!empty($output) && stripos($output, 'ERROR') !== false) {
                             $errors[] = "Error al importar {$dbName}: {$output}";
                         }
@@ -824,7 +815,8 @@ class BackupController
 
             $result = FederationService::callPeerApi($peer, 'GET', '/api/federation/backups/list');
             if ($result['ok']) {
-                echo json_encode(['ok' => true, 'backups' => $result['data']['backups'] ?? $result['backups'] ?? [], 'count' => $result['data']['count'] ?? 0]);
+                $list = self::filterRemoteBackups($result['data']['backups'] ?? $result['backups'] ?? []);
+                echo json_encode(['ok' => true, 'backups' => $list, 'count' => count($list)]);
             } else {
                 echo json_encode(['ok' => false, 'error' => $result['error'] ?? 'Error de conexion']);
             }
@@ -839,7 +831,8 @@ class BackupController
         $result = ClusterService::callNode($nodeId, 'POST', 'api/cluster/action', ['action' => 'list-backups']);
 
         if ($result['ok'] && $result['data']) {
-            echo json_encode(['ok' => true, 'backups' => $result['data']['backups'] ?? [], 'count' => $result['data']['count'] ?? 0]);
+            $list = self::filterRemoteBackups($result['data']['backups'] ?? []);
+            echo json_encode(['ok' => true, 'backups' => $list, 'count' => count($list)]);
         } else {
             echo json_encode(['ok' => false, 'error' => $result['error'] ?? 'Error de conexion']);
         }
@@ -883,9 +876,11 @@ class BackupController
                 exit;
             }
 
+            // Auditoría 2026-11-30: -e como un solo argumento escapado (antes "ssh %s" con
+            // argumentos ya escapados dentro de comillas dobles).
             $cmd = sprintf(
-                'rsync -az -e "ssh %s" %s:%s %s 2>&1',
-                $sshOpts,
+                'rsync -az -e %s %s:%s %s 2>&1',
+                escapeshellarg('ssh ' . $sshOpts),
                 escapeshellarg($sshTarget),
                 escapeshellarg($remotePath),
                 escapeshellarg($localPath . '/')
@@ -921,8 +916,14 @@ class BackupController
         $token = ReplicationService::decryptPassword($node['auth_token'] ?? '');
         $url = rtrim($node['api_url'], '/') . '/api/cluster/action';
 
-        $tmpFile = sys_get_temp_dir() . '/backup_fetch_' . $backupName . '_' . time() . '.tar.gz';
-        $fp = fopen($tmpFile, 'w');
+        // Auditoría 2026-11-30: temporal en el directorio privado del panel, nombre aleatorio
+        // (antes /tmp con nombre predecible: otro usuario podía dejar ahí un enlace).
+        $tmpFile = UserExecService::createPrivateFile('backup_fetch_', '.tar.gz');
+        $fp = $tmpFile !== null ? fopen($tmpFile, 'w') : false;
+        if ($fp === false) {
+            echo json_encode(['ok' => false, 'error' => 'No se pudo crear el fichero temporal privado.']);
+            exit;
+        }
 
         $opts = [
             CURLOPT_POST => true,
@@ -951,10 +952,11 @@ class BackupController
         fclose($fp);
 
         if ($error || $httpCode >= 400 || filesize($tmpFile) < 100) {
+            $errBody = (string)@file_get_contents($tmpFile, false, null, 0, 65536);
             @unlink($tmpFile);
             // Try reading error from response if it was JSON
             if (str_contains($contentType ?? '', 'json')) {
-                $errData = @json_decode(file_get_contents($tmpFile), true);
+                $errData = @json_decode($errBody, true);
                 echo json_encode(['ok' => false, 'error' => $errData['error'] ?? "Error HTTP {$httpCode}"]);
             } else {
                 echo json_encode(['ok' => false, 'error' => $error ?: "Error HTTP {$httpCode}"]);
@@ -964,7 +966,7 @@ class BackupController
 
         // Extract to local backup directory
         @mkdir($localPath, 0750, true);
-        $cmd = sprintf('tar xzf %s -C %s 2>&1', escapeshellarg($tmpFile), escapeshellarg($localPath));
+        $cmd = sprintf('tar xzf %s --no-same-owner -C %s 2>&1', escapeshellarg($tmpFile), escapeshellarg($localPath));
         shell_exec($cmd);
         @unlink($tmpFile);
 
@@ -1092,6 +1094,46 @@ class BackupController
         }
 
         return preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/', $name) ? $name : '';
+    }
+
+    /**
+     * Auditoría 2026-11-30: lo que devuelve un nodo/peer se reenviaba tal cual al navegador.
+     * Solo pasan entradas con dir_name, usuario y dominio con formato válido; el resto se
+     * descarta. Los demás campos escalares se conservan (la vista los escapa).
+     */
+    private static function filterRemoteBackups($backups): array
+    {
+        if (!is_array($backups)) {
+            return [];
+        }
+        $out = [];
+        foreach ($backups as $b) {
+            if (!is_array($b)) {
+                continue;
+            }
+            $dir = (string)($b['dir_name'] ?? '');
+            $user = (string)($b['username'] ?? '');
+            $domain = strtolower((string)($b['domain'] ?? ''));
+            if (!preg_match('/^[A-Za-z0-9._-]{1,128}$/', $dir) || trim($dir, '.') === ''
+                || !preg_match('/^[a-z][a-z0-9_-]{0,31}$/i', $user)
+                || strlen($domain) > 253
+                || !preg_match('/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/', $domain)) {
+                continue;
+            }
+            $clean = [];
+            foreach ($b as $k => $v) {
+                if (is_string($k) && preg_match('/^[a-z0-9_]{1,40}$/', $k) && (is_scalar($v) || $v === null)) {
+                    $clean[$k] = $v;
+                } elseif ($k === 'databases' && is_array($v)) {
+                    $clean[$k] = array_values(array_filter($v, 'is_array'));
+                }
+            }
+            $clean['dir_name'] = $dir;
+            $clean['username'] = $user;
+            $clean['domain'] = $domain;
+            $out[] = $clean;
+        }
+        return $out;
     }
 
     private static function isPathWithin(string $path, string $base): bool

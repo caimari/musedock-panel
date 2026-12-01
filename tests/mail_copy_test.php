@@ -48,5 +48,17 @@ check('conectado cuando el fichero existe y Postfix lo lleva', P::copyMapInstall
 check('no conectado si falta el fichero', !P::copyMapInstalled('pgsql:' . P::COPY_MAP_CF, false));
 check('no conectado si Postfix no lo lleva', !P::copyMapInstalled('hash:/x', true));
 
+echo "Varias copias (alias de copia)\n";
+use MuseDockPanel\Services\MailService as M;
+$p = M::parseAddressList(" A@x.com, b@y.com;\nb@y.com  mal ");
+check('lista: separa por coma, punto y coma, espacio y línea, en minúsculas y sin repetir', $p['valid'] === ['a@x.com', 'b@y.com']);
+check('lista: separa las no válidas', $p['invalid'] === ['mal']);
+check('lista vacía = sin copias', M::parseAddressList('  ')['valid'] === []);
+check('alias que incluye al buzón = copias (el resto)', M::copiesFromDestination('hello@x.com', 'hello@x.com,master@y.com, otro@z.com') === ['master@y.com', 'otro@z.com']);
+check('alias que solo se apunta a sí mismo = sin copias', M::copiesFromDestination('hello@x.com', 'hello@x.com') === []);
+check('alias que NO incluye al buzón = no es copia (desvía)', M::copiesFromDestination('hello@x.com', 'otro@x.com') === null);
+check('mayúsculas no engañan', M::copiesFromDestination('Hello@X.com', 'HELLO@x.com,master@y.com') === ['master@y.com']);
+check('destino: el buzón primero, sin repetir ni incluirse dos veces', M::copyDestination('a@x.com', ['m@y.com', 'A@x.com', 'm@y.com', 'n@z.com']) === 'a@x.com,m@y.com,n@z.com');
+
 echo "\n" . ($bad ? "$bad fallo(s) de " . ($ok + $bad) : "Todo correcto: $ok comprobaciones") . "\n";
 exit($bad ? 1 : 0);

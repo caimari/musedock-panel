@@ -88,8 +88,12 @@
                     <div class="row g-3 mt-1 p-2 rounded" style="background:rgba(34,197,94,.05);border:1px solid rgba(34,197,94,.2);">
                         <div class="col-12"><span class="small fw-semibold"><i class="bi bi-files me-1"></i>Enviar copia a…</span></div>
                         <div class="col-md-7">
-                            <input type="email" name="copy_to" class="form-control" value="<?= View::e($account['copy_to'] ?? '') ?>" placeholder="otra@direccion.com (vacío = sin copia)">
-                            <div class="form-text">Cada mensaje que llegue a este buzón <strong>se queda aquí</strong> y además se manda <strong>una copia</strong> a esta dirección (también lo que llega por los alias que apuntan <strong>directamente</strong> a este buzón; no si el alias da un rodeo por otro alias). Una sola dirección. Se aplica en todos los nodos de correo.</div>
+                            <?php $cp = $copies ?? ['copies' => [], 'conflict' => null, 'legacy' => '']; ?>
+                            <?php if (!empty($cp['conflict'])): ?>
+                                <div class="alert alert-warning small py-2 mb-2"><i class="bi bi-exclamation-triangle me-1"></i><?= View::e($cp['conflict']) ?></div>
+                            <?php endif; ?>
+                            <textarea name="copy_to" class="form-control" rows="2" placeholder="otra@direccion.com, otra2@direccion.com (vacío = sin copia)" <?= !empty($cp['conflict']) ? 'disabled' : '' ?>><?= View::e(implode(', ', $cp['copies'])) ?></textarea>
+                            <div class="form-text">Cada mensaje que llegue a este buzón <strong>se queda aquí</strong> y además se manda <strong>una copia</strong> a cada dirección de la lista (separadas por comas o en líneas). Vale también para lo que llega por los alias y por el catch-all del dominio. Se aplica en todos los nodos de correo.<?php if (($cp['legacy'] ?? '') !== ''): ?> <span class="text-warning">Esta copia usa todavía el sistema antiguo: al guardar se pasa al nuevo.</span><?php endif; ?></div>
                         </div>
                     </div>
 

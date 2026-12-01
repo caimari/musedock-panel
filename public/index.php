@@ -38,22 +38,8 @@ $allowedIps = array_values($config['allowed_ips'] ?? []);
 if (!empty($allowedIps) && rtrim($requestPath, '/') !== '/api/ingress/domains'
     && !str_starts_with($requestPath, '/api/cf-guard/')
     && !\MuseDockPanel\ChatGpt\IngressPolicy::exempt($requestPath, $_SERVER)) {
-    $clientIp = (static function (): string {
-        $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '';
-
-        // Only trust X-Forwarded-For when the direct client is local proxy.
-        if (in_array($remoteAddr, ['127.0.0.1', '::1'], true) && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-            $forwarded = explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR']);
-            foreach ($forwarded as $candidate) {
-                $candidate = trim($candidate);
-                if (filter_var($candidate, FILTER_VALIDATE_IP)) {
-                    return $candidate;
-                }
-            }
-        }
-
-        return filter_var($remoteAddr, FILTER_VALIDATE_IP) ? $remoteAddr : '';
-    })();
+    // Auditoría 2026-11-30: IP del cliente centralizada (PANEL_PROXY_SECRET, último salto de Caddy).
+    $clientIp = \MuseDockPanel\Security\ClientIp::resolve();
 
     $cidrMatch = static function (string $ip, string $rule): bool {
         if (!str_contains($rule, '/')) {
@@ -134,9 +120,7 @@ if ($requestPath === '/api/mcp/chatgpt') {
 // Session (hardened)
 ini_set('session.save_path', $config['session']['path']);
 // Detrás de Caddy, PHP no ve HTTPS: se cree X-Forwarded-Proto solo si la conexión es local.
-$sessionIsHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-    || (in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true)
-        && strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https');
+$sessionIsHttps = \MuseDockPanel\Security\ClientIp::isHttps();
 $sessionLifetime = max(300, (int)($config['session']['lifetime'] ?? 7200));
 ini_set('session.cookie_secure', $sessionIsHttps ? '1' : '0');
 ini_set('session.cookie_httponly', '1');
@@ -172,13 +156,21 @@ header('X-XSS-Protection: 1; mode=block');
 header('Referrer-Policy: strict-origin-when-cross-origin');
 // CSP mínima compatible con los scripts/estilos en línea de las vistas: sin marcos ajenos, sin <base> ni plugins.
 header("Content-Security-Policy: frame-ancestors 'none'; base-uri 'self'; object-src 'none'");
+// Auditoría 2026-11-30: política más estricta en modo solo-informe (no bloquea) para ver qué rompería.
+// Orígenes reales de las vistas: cdn.jsdelivr.net (bootstrap, bootstrap-icons, chart.js, sweetalert2).
+// Pendiente (trabajo futuro): nonce por petición y quitar 'unsafe-inline' de script-src.
+header("Content-Security-Policy-Report-Only: default-src 'self'; "
+    . "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    . "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    . "font-src 'self' data: https://cdn.jsdelivr.net; "
+    . "img-src 'self' data: blob:; connect-src 'self'; form-action 'self'; "
+    . "frame-ancestors 'none'; base-uri 'self'; object-src 'none'");
 header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()');
 
 // HSTS is intentionally disabled by default for the admin panel port (8444),
 // to avoid browser lockouts when cert mode changes (ACME/internal fallback).
 // Enable only when explicitly configured and only on canonical HTTPS/443.
-$isHttpsReq = (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https')
-    || (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off');
+$isHttpsReq = \MuseDockPanel\Security\ClientIp::isHttps();
 $hstsEnabled = \MuseDockPanel\Env::bool('PANEL_HSTS_ENABLED', false);
 $reqPort = (int)($_SERVER['HTTP_X_FORWARDED_PORT'] ?? 0);
 if ($reqPort <= 0) {
@@ -229,6 +221,19 @@ if (file_exists('/opt/musedock-portal/bootstrap.php')
 // ===============================
 // First-run setup (no admin exists)
 // ===============================
+// Auditoría 2026-11-30: fail-closed; si no se puede saber si hay admins (BD caída), 503 en vez de abrir /setup.
+if (\MuseDockPanel\Controllers\SetupController::setupState() === 'error') {
+    http_response_code(503);
+    header('Retry-After: 30');
+    if (str_starts_with($requestPath, '/api/')) {
+        header('Content-Type: application/json');
+        echo json_encode(['ok' => false, 'error' => 'Panel no disponible (base de datos)']);
+    } else {
+        header('Content-Type: text/plain; charset=UTF-8');
+        echo 'Panel no disponible temporalmente (base de datos). Reintenta en unos segundos.';
+    }
+    exit;
+}
 if (\MuseDockPanel\Controllers\SetupController::needsSetup()) {
     \MuseDockPanel\Router::get('/setup', 'SetupController@index');
     \MuseDockPanel\Router::post('/setup/install', 'SetupController@install');
@@ -302,7 +307,9 @@ if (\MuseDockPanel\Controllers\SetupController::needsSetup()) {
 \MuseDockPanel\Router::post('/login/submit', 'AuthController@login');
 \MuseDockPanel\Router::get('/login/mfa', 'AuthController@mfaForm');
 \MuseDockPanel\Router::post('/login/mfa/verify', 'AuthController@mfaVerify');
+// Auditoría 2026-11-30: cerrar sesión solo por POST + CSRF; GET /logout vuelve al panel sin cerrar.
 \MuseDockPanel\Router::get('/logout', 'AuthController@logout');
+\MuseDockPanel\Router::post('/logout', 'AuthController@logout');
 
 // Dashboard
 \MuseDockPanel\Router::get('/', 'DashboardController@index');

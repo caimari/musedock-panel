@@ -75,6 +75,38 @@ final class McpMailTools
                     'apply' => $apply,
                 ], ['source', 'destination']),
             ],
+            'mail_alias_update' => [
+                'write' => true,
+                'title' => 'Cambiar el destino de un alias',
+                'description' => 'Cambia a dónde reenvía un alias (o el catch-all "@dominio"): una o varias direcciones separadas por comas. Para que un buzón se quede su correo y además mande copia, el alias con su mismo nombre debe incluirlo a él: "buzon@x → buzon@x, copia@y". Avisa si el cambio hace que un buzón deje de quedarse su correo. Con active=false lo pausa sin borrarlo. Se replica a los nodos de correo. Si hay varios alias con el mismo nombre se niega y los enumera (sobra uno: mail_alias_delete). Primero sin apply. Requiere "Permitir acciones que modifican".',
+                'inputSchema' => $o([
+                    'source' => ['type' => 'string', 'description' => 'alias@dominio o @dominio (catch-all)'],
+                    'destination' => ['type' => 'string', 'description' => 'Destino nuevo completo: una o varias direcciones separadas por comas'],
+                    'active' => ['type' => 'boolean', 'description' => 'Opcional: false = pausar el alias, true = reactivarlo'],
+                    'apply' => $apply,
+                ], ['source', 'destination']),
+            ],
+            'mail_alias_delete' => [
+                'write' => true, 'destructive' => true,
+                'title' => 'Borrar un alias',
+                'description' => 'Borra un alias (o el catch-all "@dominio"). El plan explica qué pasará con el correo que llegue a esa dirección (se queda en su buzón, va al catch-all o rebota) y qué otros alias apuntan a ella. Si hay varios alias con el mismo nombre, indica destination para elegir cuál borrar. No borra ningún correo. Se replica a los nodos de correo. Primero sin apply. Requiere "Permitir acciones que modifican".',
+                'inputSchema' => $o([
+                    'source' => ['type' => 'string', 'description' => 'alias@dominio o @dominio (catch-all)'],
+                    'destination' => ['type' => 'string', 'description' => 'Solo si hay varios con el mismo nombre: el destino exacto del que se borra'],
+                    'apply' => $apply,
+                ], ['source']),
+            ],
+            'mail_mailbox_delete' => [
+                'write' => true, 'destructive' => true,
+                'title' => 'Borrar un buzón',
+                'description' => 'Borra un buzón y su carpeta de correo, aquí y en los nodos de correo. Protecciones: (1) se niega si el buzón tiene correos (en cualquier carpeta, papelera incluida) salvo confirm_messages=true; (2) se niega si algún alias o el catch-all le entrega correo (rebotaría) salvo aliases_ok=true, y los enumera; (3) avisa si parece la cuenta SMTP de una web (web-…). Si el buzón tenía copias (alias con su nombre), el alias pasa a reenviar a esas copias para que no se pierda correo; para convertir el buzón en alias, después mail_alias_update o mail_alias_create. Primero sin apply. Requiere "Permitir acciones que modifican".',
+                'inputSchema' => $o([
+                    'email' => ['type' => 'string', 'description' => 'buzón a borrar'],
+                    'confirm_messages' => ['type' => 'boolean', 'description' => 'Borrar aunque tenga correos (se pierden). Solo tras confirmarlo el usuario.'],
+                    'aliases_ok' => ['type' => 'boolean', 'description' => 'Borrar aunque haya alias que le entregan correo (rebotarán). Solo tras confirmarlo el usuario.'],
+                    'apply' => $apply,
+                ], ['email']),
+            ],
             'mail_sender_map_apply' => [
                 'write' => true,
                 'title' => 'Aplicar el mapa de remitentes de Postfix',
@@ -147,6 +179,9 @@ final class McpMailTools
             'mail_dns_publish'    => self::dnsPublish($args),
             'mail_mailbox_create' => self::mailboxCreate($args),
             'mail_alias_create'   => self::aliasCreate($args),
+            'mail_alias_update'   => self::aliasUpdate($args),
+            'mail_alias_delete'   => self::aliasDelete($args),
+            'mail_mailbox_delete' => self::mailboxDelete($args),
             'mail_sender_map_apply' => self::senderMapApply($args),
             'mail_domain_alias'   => self::domainAlias($args),
             'mail_domain_verify'  => self::domainVerify($args),
@@ -881,6 +916,241 @@ final class McpMailTools
         MailService::createAlias((int)$row['id'], $source, $dest, $catchall);
         LogService::log('mail.alias.create', $source, "Alias {$source} -> {$dest}" . ($catchall ? ' (catch-all)' : '') . ' via MCP');
         return ['status' => 'creado'] + $plan;
+    }
+
+    // ── mail_alias_update / mail_alias_delete / mail_mailbox_delete ─────
+
+    /** Valida "alias@dominio" o "@dominio" y devuelve [source, dominio(fila), filas del alias]. */
+    private static function aliasLookup(string $raw): array
+    {
+        $source = strtolower(trim($raw));
+        if (!preg_match('/^([^@]*)@(.+)$/', $source, $m) || !preg_match(self::DOMAIN_RE, $m[2]) || ($m[1] !== '' && !preg_match(self::LOCAL_RE, $m[1]))) {
+            throw new \InvalidArgumentException('source no válido: usa alias@dominio o @dominio para el catch-all.');
+        }
+        $row = self::requireDomain($m[2]);
+        $rows = \MuseDockPanel\Database::fetchAll(
+            "SELECT id, source, destination, is_catchall, is_active FROM mail_aliases WHERE mail_domain_id = :d AND lower(source) = :s ORDER BY id",
+            ['d' => (int)$row['id'], 's' => $source]
+        );
+        return [$source, $row, $rows];
+    }
+
+    private static function isTrue(mixed $v): bool
+    {
+        return in_array($v, [true, 't', 'true', 1, '1'], true);
+    }
+
+    /** Alias (de cualquier dominio) que entregan correo a $addr, sin contar los que se llaman igual. */
+    private static function aliasesPointingTo(string $addr): array
+    {
+        $addr = strtolower($addr);
+        $rows = \MuseDockPanel\Database::fetchAll(
+            "SELECT source, destination, is_catchall FROM mail_aliases WHERE destination ILIKE :p AND lower(source) <> :a ORDER BY source",
+            ['p' => '%' . $addr . '%', 'a' => $addr]
+        );
+        $out = [];
+        foreach ($rows as $r) {
+            if (in_array($addr, MailService::parseAddressList((string)$r['destination'])['valid'], true)) {
+                $out[] = $r['source'] . ' → ' . $r['destination'] . (self::isTrue($r['is_catchall']) ? ' (catch-all)' : '');
+            }
+        }
+        return $out;
+    }
+
+    private static function duplicateAliasesError(string $source, array $rows): \RuntimeException
+    {
+        $list = implode(' | ', array_map(static fn($r) => $r['source'] . ' → ' . $r['destination'], $rows));
+        return new \RuntimeException("Hay " . count($rows) . " alias con el nombre {$source} ({$list}). Borra los que sobran con mail_alias_delete indicando su destination.");
+    }
+
+    private static function aliasUpdate(array $args): array
+    {
+        [$source, , $rows] = self::aliasLookup((string)($args['source'] ?? ''));
+        if (!$rows) {
+            throw new \RuntimeException("No existe el alias {$source}. Para crearlo, mail_alias_create.");
+        }
+        if (count($rows) > 1) {
+            throw self::duplicateAliasesError($source, $rows);
+        }
+        $al = $rows[0];
+        $parsed = MailService::parseAddressList((string)($args['destination'] ?? ''));
+        if ($parsed['invalid']) {
+            throw new \InvalidArgumentException('Dirección no válida: ' . implode(', ', $parsed['invalid']));
+        }
+        if (!$parsed['valid']) {
+            throw new \InvalidArgumentException('destination no puede quedar vacío (para quitarlo, mail_alias_delete).');
+        }
+        $new = implode(',', $parsed['valid']);
+        $active = array_key_exists('active', $args) ? (bool)$args['active'] : self::isTrue($al['is_active'] ?? true);
+
+        $warnings = [];
+        $isMailbox = !self::isTrue($al['is_catchall']) && MailService::getAccountByEmail($source);
+        if ($isMailbox) {
+            $wasCopy = MailService::copiesFromDestination($source, (string)$al['destination']) !== null;
+            $isCopy = in_array($source, $parsed['valid'], true);
+            if ($wasCopy && !$isCopy) {
+                $warnings[] = "{$source} es un buzón y dejará de quedarse su correo: todo se reenviará a {$new}. Para que se lo quede y además copie, incluye {$source} en destination.";
+            } elseif ($isCopy) {
+                $copies = MailService::copiesFromDestination($source, $new) ?? [];
+                $warnings[] = $copies ? "Alias de copia: el correo se queda en el buzón y se copia a " . implode(', ', $copies) . '.' : "Solo apunta al propio buzón: sin copias (mejor mail_alias_delete).";
+            }
+        }
+        foreach ($parsed['valid'] as $d) {
+            if ($d === $source && !$isMailbox) {
+                $warnings[] = "{$source} no es un buzón: apuntarse a sí mismo no entrega en ningún sitio.";
+            }
+        }
+        self::guardWritable();
+        $plan = ['source' => $source, 'antes' => $al['destination'], 'despues' => $new,
+            'activo' => $active, 'sin_cambios' => $al['destination'] === $new && self::isTrue($al['is_active'] ?? true) === $active,
+            'avisos' => $warnings ?: null];
+        if (empty($args['apply'])) {
+            return ['status' => 'plan', 'apply' => false] + $plan;
+        }
+        MailService::updateAlias((int)$al['id'], $new, $active);
+        LogService::log('mail.alias.update', $source, "Alias {$source}: {$al['destination']} -> {$new}" . ($active ? '' : ' (pausado)') . ' via MCP');
+        return ['status' => 'cambiado'] + $plan;
+    }
+
+    private static function aliasDelete(array $args): array
+    {
+        [$source, $dom, $rows] = self::aliasLookup((string)($args['source'] ?? ''));
+        if (!$rows) {
+            throw new \RuntimeException("No existe el alias {$source}.");
+        }
+        $want = trim((string)($args['destination'] ?? ''));
+        if ($want !== '') {
+            $wantList = MailService::parseAddressList($want)['valid'];
+            sort($wantList);
+            $rows = array_values(array_filter($rows, static function ($r) use ($wantList) {
+                $l = MailService::parseAddressList((string)$r['destination'])['valid'];
+                sort($l);
+                return $l === $wantList;
+            }));
+            if (!$rows) {
+                throw new \RuntimeException("{$source} no tiene ningún alias con destino {$want}.");
+            }
+        }
+        if (count($rows) > 1) {
+            throw self::duplicateAliasesError($source, $rows);
+        }
+        $al = $rows[0];
+        $all = \MuseDockPanel\Database::fetchAll(
+            "SELECT id, destination FROM mail_aliases WHERE mail_domain_id = :d AND lower(source) = :s AND id <> :i ORDER BY id",
+            ['d' => (int)$dom['id'], 's' => $source, 'i' => (int)$al['id']]
+        );
+
+        $catchall = self::isTrue($al['is_catchall']);
+        if ($catchall) {
+            $after = "Sin catch-all: el correo a direcciones de {$dom['domain']} que no existan rebotará.";
+        } elseif ($all) {
+            $after = 'Quedan ' . count($all) . " alias más con ese nombre: el correo seguirá yendo a " . implode(' y ', array_column($all, 'destination')) . '.';
+        } elseif (MailService::getAccountByEmail($source)) {
+            $copies = MailService::copiesFromDestination($source, (string)$al['destination']);
+            $after = $copies !== null
+                ? "{$source} es un buzón: sigue recibiendo su correo; dejan de enviarse copias" . ($copies ? ' a ' . implode(', ', $copies) : '') . '.'
+                : "{$source} es un buzón: su correo volverá a quedarse en él (ya no se reenviará a {$al['destination']}).";
+        } else {
+            $ca = \MuseDockPanel\Database::fetchOne(
+                "SELECT destination FROM mail_aliases WHERE mail_domain_id = :d AND is_catchall = true AND COALESCE(is_active, true) LIMIT 1",
+                ['d' => (int)$dom['id']]
+            );
+            $after = $ca ? "El correo a {$source} irá al catch-all ({$ca['destination']})." : "El correo a {$source} rebotará (no hay buzón ni catch-all).";
+        }
+        $pointing = self::aliasesPointingTo($source);
+        self::guardWritable();
+        $plan = ['source' => $source, 'destination' => $al['destination'], 'catch_all' => $catchall,
+            'que_pasara' => $after,
+            'otros_alias_que_apuntan_aqui' => $pointing ?: null];
+        if (empty($args['apply'])) {
+            return ['status' => 'plan', 'apply' => false] + $plan;
+        }
+        MailService::deleteAlias((int)$al['id']);
+        // La réplica guarda un alias por nombre y borra por nombre: si en el master quedan otros con el
+        // mismo nombre, se le vuelve a mandar el que queda (idempotente).
+        if ($all) {
+            MailService::updateAlias((int)$all[0]['id'], (string)$all[0]['destination']);
+        }
+        LogService::log('mail.alias.delete', $source, "Alias {$source} -> {$al['destination']} borrado via MCP");
+        return ['status' => 'borrado'] + $plan;
+    }
+
+    private static function mailboxDelete(array $args): array
+    {
+        $email = strtolower(trim((string)($args['email'] ?? '')));
+        if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            throw new \InvalidArgumentException('email no válido.');
+        }
+        $acc = MailService::getAccountByEmail($email);
+        if (!$acc) {
+            throw new \RuntimeException("No existe el buzón {$email}.");
+        }
+
+        // Correos en TODAS las carpetas (papelera incluida)
+        $messages = null;
+        if (trim((string)shell_exec('command -v doveadm 2>/dev/null')) !== '') {
+            $st = trim((string)shell_exec('doveadm -f tab mailbox status -u ' . escapeshellarg($email) . " -t 'messages' '*' 2>/dev/null"));
+            $lines = preg_split('/\R/', $st) ?: [];
+            if (count($lines) >= 2 && ctype_digit(trim($lines[1]))) {
+                $messages = (int)trim($lines[1]);
+            }
+        }
+
+        $pointing = self::aliasesPointingTo($email);
+        $own = \MuseDockPanel\Database::fetchAll(
+            "SELECT id, destination FROM mail_aliases WHERE mail_domain_id = :d AND lower(source) = :s AND is_catchall = false ORDER BY id",
+            ['d' => (int)$acc['mail_domain_id'], 's' => $email]
+        );
+        $ownPlan = [];
+        foreach ($own as $o) {
+            $copies = MailService::copiesFromDestination($email, (string)$o['destination']);
+            if ($copies === null) {
+                $ownPlan[] = ['id' => (int)$o['id'], 'do' => 'keep', 'text' => "El alias {$email} → {$o['destination']} se queda: el correo seguirá llegando allí."];
+            } elseif ($copies) {
+                $ownPlan[] = ['id' => (int)$o['id'], 'do' => 'forward', 'dest' => implode(',', $copies), 'text' => "El alias de copia pasa a reenviar a " . implode(', ', $copies) . ' (antes de borrar el buzón, para que no se pierda nada).'];
+            } else {
+                $ownPlan[] = ['id' => (int)$o['id'], 'do' => 'delete', 'text' => "Se borra el alias {$email} → {$o['destination']} (apuntaría a un buzón que ya no existe)."];
+            }
+        }
+
+        $blocked = [];
+        if ($messages === null && empty($args['confirm_messages'])) {
+            $blocked[] = 'No se pudo contar los correos del buzón: confirma con confirm_messages=true si de verdad se puede borrar.';
+        } elseif ($messages > 0 && empty($args['confirm_messages'])) {
+            $blocked[] = "El buzón tiene {$messages} correos (en alguna carpeta, papelera incluida). Revísalo en el webmail o confirma con confirm_messages=true (se perderán).";
+        }
+        if ($pointing && empty($args['aliases_ok'])) {
+            $blocked[] = 'Hay alias que le entregan correo y rebotaría: cámbialos antes (mail_alias_update) o confirma con aliases_ok=true.';
+        }
+        $warnings = [];
+        if (str_starts_with($email, 'web-')) {
+            $warnings[] = 'Parece la cuenta SMTP de una web (web-…): esa web dejará de poder enviar correo.';
+        }
+        $isRoot = !function_exists('posix_geteuid') || posix_geteuid() === 0;
+        if (!$isRoot) {
+            $blocked[] = 'Este MCP corre sin root: no podría borrar la carpeta del buzón. Usa el MCP HTTP del panel.';
+        }
+        self::guardWritable();
+
+        $plan = ['email' => $email, 'correos' => $messages, 'alias_que_le_entregan' => $pointing ?: null,
+            'sus_alias' => $ownPlan ? array_column($ownPlan, 'text') : null,
+            'avisos' => $warnings ?: null, 'bloqueado' => $blocked ?: null];
+        if (empty($args['apply'])) {
+            return ['status' => 'plan', 'apply' => false] + $plan;
+        }
+        if ($blocked) {
+            throw new \RuntimeException('No se borra: ' . implode(' ', $blocked));
+        }
+        foreach ($ownPlan as $p) {
+            if ($p['do'] === 'forward') {
+                MailService::updateAlias($p['id'], $p['dest']);
+            } elseif ($p['do'] === 'delete') {
+                MailService::deleteAlias($p['id']);
+            }
+        }
+        MailService::deleteAccount((int)$acc['id']);
+        LogService::log('mail.account.delete', $email, 'Buzón borrado via MCP' . ($messages ? " ({$messages} correos, confirmado)" : ''));
+        return ['status' => 'borrado'] + $plan;
     }
 
     // ── mail_sender_map_apply ────────────────────────────────────────────

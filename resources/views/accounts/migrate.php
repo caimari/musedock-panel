@@ -535,6 +535,8 @@ document.addEventListener('DOMContentLoaded', function() {
 </div>
 
 <script>
+// Auditoría 2026-11-30: todo dato de la API/SSE/inputs que va a innerHTML o Swal pasa por
+// panelEsc() (layout); la password de BD va en data-pass, no interpolada en el onclick.
 // Sync remote domain and path if user edits one
 document.getElementById('sshRemotePath').addEventListener('input', function() {
     var match = this.value.match(/\/vhosts\/([^\/]+)/);
@@ -567,7 +569,7 @@ function updateAutoInfo() {
 
     document.getElementById('sshAutoInfo').innerHTML =
         '<small class="text-muted" style="font-size:0.8rem;">' +
-        'Remoto: <code>' + fullRemote + '</code> &rarr; Local: <code>' + localTarget.value + '</code></small>';
+        'Remoto: <code>' + panelEsc(fullRemote) + '</code> &rarr; Local: <code>' + panelEsc(localTarget.value) + '</code></small>';
 }
 
 // ================================================================
@@ -612,7 +614,7 @@ document.getElementById('sshTestBtn').addEventListener('click', function() {
             sshTestPassed = false;
             btn.innerHTML = '<i class="bi bi-plug me-1"></i>Probar conexion SSH';
             resultDiv.innerHTML = '<div class="p-2 rounded" style="background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);">' +
-                '<small style="color:#ef4444;"><i class="bi bi-x-circle me-1"></i>' + data.message + '</small></div>';
+                '<small style="color:#ef4444;"><i class="bi bi-x-circle me-1"></i>' + panelEsc(data.message) + '</small></div>';
         } else {
             sshTestPassed = true;
             cachedSshData = data;
@@ -621,10 +623,10 @@ document.getElementById('sshTestBtn').addEventListener('click', function() {
             resultDiv.innerHTML = '<div class="p-2 rounded" style="background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.2);">' +
                 '<small style="color:#22c55e;"><i class="bi bi-check-circle me-1"></i><strong>Conexion SSH exitosa</strong></small>' +
                 '<table class="mt-1" style="width:100%;font-size:0.8rem;">' +
-                '<tr><td style="color:#64748b;padding:1px 8px 1px 0;">Ruta remota:</td><td style="color:#e2e8f0;"><code>' + data.path + '</code></td></tr>' +
-                '<tr><td style="color:#64748b;padding:1px 8px 1px 0;">Archivos:</td><td style="color:#e2e8f0;">' + data.files.toLocaleString() + '</td></tr>' +
-                '<tr><td style="color:#64748b;padding:1px 8px 1px 0;">Tamano:</td><td style="color:#e2e8f0;">' + data.size + '</td></tr>' +
-                '<tr><td style="color:#64748b;padding:1px 8px 1px 0;">Proyecto:</td><td style="color:#e2e8f0;">' + data.project + '</td></tr>' +
+                '<tr><td style="color:#64748b;padding:1px 8px 1px 0;">Ruta remota:</td><td style="color:#e2e8f0;"><code>' + panelEsc(data.path) + '</code></td></tr>' +
+                '<tr><td style="color:#64748b;padding:1px 8px 1px 0;">Archivos:</td><td style="color:#e2e8f0;">' + panelEsc(data.files.toLocaleString()) + '</td></tr>' +
+                '<tr><td style="color:#64748b;padding:1px 8px 1px 0;">Tamano:</td><td style="color:#e2e8f0;">' + panelEsc(data.size) + '</td></tr>' +
+                '<tr><td style="color:#64748b;padding:1px 8px 1px 0;">Proyecto:</td><td style="color:#e2e8f0;">' + panelEsc(data.project) + '</td></tr>' +
                 '</table></div>';
 
             // Update paths if server resolved to a different location
@@ -706,7 +708,7 @@ document.getElementById('sshStartBtn').addEventListener('click', function() {
                 SwalDark.fire({
                     icon: 'error',
                     title: 'Error de conexion SSH',
-                    html: '<p style="color:#ef4444;font-size:0.95rem;">' + data.message + '</p>' +
+                    html: '<p style="color:#ef4444;font-size:0.95rem;">' + panelEsc(data.message) + '</p>' +
                           '<p style="color:#64748b;font-size:0.85rem;margin-top:0.5rem;">Verifica:<br>' +
                           '&bull; Que el host sea accesible<br>' +
                           '&bull; Que el puerto SSH este abierto<br>' +
@@ -732,11 +734,11 @@ function proceedWithMigration(btn, accountId, formData, sshData, localTarget) {
     var infoHtml = '<div style="text-align:left;color:#94a3b8;font-size:0.9rem;">' +
         '<p style="color:#22c55e;margin-bottom:0.5rem;"><i class="bi bi-check-circle me-1"></i><strong>Conexion SSH exitosa</strong></p>' +
         '<table style="width:100%;font-size:0.85rem;">' +
-        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Ruta remota:</td><td><code>' + sshData.path + '</code></td></tr>' +
-        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Archivos:</td><td>' + sshData.files.toLocaleString() + '</td></tr>' +
-        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Tamano:</td><td>' + sshData.size + '</td></tr>' +
-        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Proyecto:</td><td>' + sshData.project + '</td></tr>' +
-        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Destino local:</td><td><code>' + localTarget + '</code></td></tr>' +
+        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Ruta remota:</td><td><code>' + panelEsc(sshData.path) + '</code></td></tr>' +
+        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Archivos:</td><td>' + panelEsc(sshData.files.toLocaleString()) + '</td></tr>' +
+        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Tamano:</td><td>' + panelEsc(sshData.size) + '</td></tr>' +
+        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Proyecto:</td><td>' + panelEsc(sshData.project) + '</td></tr>' +
+        '<tr><td style="color:#64748b;padding:2px 8px 2px 0;">Destino local:</td><td><code>' + panelEsc(localTarget) + '</code></td></tr>' +
         '</table></div>';
 
     btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Verificando destino local...';
@@ -759,7 +761,7 @@ function proceedWithMigration(btn, accountId, formData, sshData, localTarget) {
                     '<hr style="border-color:#334155;margin:0.75rem 0;">' +
                     '<p style="color:#fbbf24;font-size:0.9rem;">' +
                     '<i class="bi bi-exclamation-triangle me-1"></i>' +
-                    '<strong>La carpeta local ya contiene ' + localData.file_count + ' archivos (' + localData.size + ')</strong><br>' +
+                    '<strong>La carpeta local ya contiene ' + panelEsc(localData.file_count) + ' archivos (' + panelEsc(localData.size) + ')</strong><br>' +
                     'Los archivos coincidentes se sobreescribiran con los del remoto.<br>' +
                     '<span style="color:#94a3b8;font-size:0.8rem;">Los archivos locales que no existan en el remoto NO se borran.</span></p>',
                 showCancelButton: true,
@@ -782,7 +784,7 @@ function proceedWithMigration(btn, accountId, formData, sshData, localTarget) {
                     '<hr style="border-color:#334155;margin:0.75rem 0;">' +
                     '<p style="color:#94a3b8;font-size:0.85rem;">Se migraran los archivos' +
                     (document.getElementById('includeDb').checked ? ' y la base de datos' : '') +
-                    ' a <code>' + localTarget + '</code></p>',
+                    ' a <code>' + panelEsc(localTarget) + '</code></p>',
                 showCancelButton: true,
                 confirmButtonText: 'Iniciar migracion',
                 cancelButtonText: 'Cancelar',
@@ -900,7 +902,7 @@ function connectSSE(accountId, token) {
 
     es.addEventListener('step', function(e) {
         stepEl.innerHTML = '<span class="badge" style="background:rgba(56,189,248,0.15);color:#38bdf8;font-size:0.85rem;">' +
-            '<span class="spinner-border spinner-border-sm me-1"></span>' + e.data + '</span>';
+            '<span class="spinner-border spinner-border-sm me-1"></span>' + panelEsc(e.data) + '</span>';
     });
 
     es.addEventListener('progress', function(e) {
@@ -963,18 +965,18 @@ function connectSSE(accountId, token) {
             var html = '';
             if (result.summary) {
                 html += '<div class="p-2 rounded mb-2" style="background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.2);">' +
-                    '<small style="color:#22c55e;"><i class="bi bi-check-circle me-1"></i>' + result.summary + '</small></div>';
+                    '<small style="color:#22c55e;"><i class="bi bi-check-circle me-1"></i>' + panelEsc(result.summary) + '</small></div>';
             }
             if (result.db_pass) {
                 html += '<div class="p-2 rounded mb-2" style="background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.2);">' +
                     '<small style="color:#38bdf8;"><i class="bi bi-key me-1"></i><strong>Password BD local (se muestra solo una vez):</strong> ' +
-                    '<code id="dbPassCode" style="font-size:0.9rem;user-select:all;">' + result.db_pass + '</code> ' +
-                    '<button type="button" class="btn btn-outline-light btn-sm py-0 px-1" style="font-size:0.7rem;" onclick="navigator.clipboard.writeText(\'' + result.db_pass + '\');this.innerHTML=\'<i class=\\\'bi bi-check\\\'></i>\';">' +
+                    '<code id="dbPassCode" style="font-size:0.9rem;user-select:all;">' + panelEsc(result.db_pass) + '</code> ' +
+                    '<button type="button" class="btn btn-outline-light btn-sm py-0 px-1" style="font-size:0.7rem;" data-pass="' + panelEsc(result.db_pass) + '" onclick="navigator.clipboard.writeText(this.dataset.pass);this.innerHTML=\'<i class=\\\'bi bi-check\\\'></i>\';">' +
                     '<i class="bi bi-clipboard"></i></button></small></div>';
             }
             if (result.errors && result.errors.length > 0) {
                 html += '<div class="p-2 rounded" style="background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.2);">' +
-                    '<small style="color:#fbbf24;"><i class="bi bi-exclamation-triangle me-1"></i>Advertencias: ' + result.errors.join(', ') + '</small></div>';
+                    '<small style="color:#fbbf24;"><i class="bi bi-exclamation-triangle me-1"></i>Advertencias: ' + panelEsc(result.errors.join(', ')) + '</small></div>';
             }
             resultEl.innerHTML = html;
             resultEl.style.display = '';
@@ -1046,7 +1048,7 @@ function resetSshBtn() {
                 html: buildMigrationModalHtml() +
                     '<div id="migStaleActions" style="margin-top:12px;">' +
                         (status.has_pending_dump ?
-                            '<button onclick="resumeMigration()" class="btn btn-outline-success btn-sm me-2"><i class="bi bi-play-circle me-1"></i>Continuar importacion BD (' + status.pending_dump_size + ' MB)</button>' : '') +
+                            '<button onclick="resumeMigration()" class="btn btn-outline-success btn-sm me-2"><i class="bi bi-play-circle me-1"></i>Continuar importacion BD (' + panelEsc(status.pending_dump_size) + ' MB)</button>' : '') +
                         '<button onclick="cancelMigration()" class="btn btn-outline-danger btn-sm me-2"><i class="bi bi-x-circle me-1"></i>Cancelar y cerrar</button>' +
                         '<button onclick="cancelMigration(); setTimeout(function(){ location.reload(); }, 300);" class="btn btn-outline-warning btn-sm"><i class="bi bi-arrow-clockwise me-1"></i>Reintentar todo</button>' +
                     '</div>',
@@ -1070,7 +1072,7 @@ function resetSshBtn() {
                     if (status.step) {
                         document.getElementById('migStepBadge').innerHTML =
                             '<span class="badge" style="background:rgba(56,189,248,0.15);color:#38bdf8;font-size:0.85rem;">' +
-                            '<span class="spinner-border spinner-border-sm me-1"></span>' + status.step + '</span>';
+                            '<span class="spinner-border spinner-border-sm me-1"></span>' + panelEsc(status.step) + '</span>';
                     }
                     // Note: we can't reconnect to the same SSE stream (token consumed),
                     // so we poll status until done
@@ -1205,7 +1207,7 @@ function pollMigrationStatus(accountId, token) {
             }
             if (status.step) {
                 stepEl.innerHTML = '<span class="badge" style="background:rgba(56,189,248,0.15);color:#38bdf8;font-size:0.85rem;">' +
-                    '<span class="spinner-border spinner-border-sm me-1"></span>' + status.step + '</span>';
+                    '<span class="spinner-border spinner-border-sm me-1"></span>' + panelEsc(status.step) + '</span>';
             }
 
             // Show stale actions if no activity for 30 seconds
@@ -1252,18 +1254,18 @@ function buildResultInnerHtml(result) {
     var html = '';
     if (result.summary) {
         html += '<div class="p-2 rounded mb-2" style="background:rgba(34,197,94,0.08);border:1px solid rgba(34,197,94,0.2);">' +
-            '<small style="color:#22c55e;"><i class="bi bi-check-circle me-1"></i>' + result.summary + '</small></div>';
+            '<small style="color:#22c55e;"><i class="bi bi-check-circle me-1"></i>' + panelEsc(result.summary) + '</small></div>';
     }
     if (result.db_pass) {
         html += '<div class="p-2 rounded mb-2" style="background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.2);">' +
             '<small style="color:#38bdf8;"><i class="bi bi-key me-1"></i><strong>Password BD local:</strong> ' +
-            '<code id="dbPassCode" style="font-size:0.9rem;user-select:all;">' + result.db_pass + '</code> ' +
-                    '<button type="button" class="btn btn-outline-light btn-sm py-0 px-1" style="font-size:0.7rem;" onclick="navigator.clipboard.writeText(\'' + result.db_pass + '\');this.innerHTML=\'<i class=\\\'bi bi-check\\\'></i>\';">' +
+            '<code id="dbPassCode" style="font-size:0.9rem;user-select:all;">' + panelEsc(result.db_pass) + '</code> ' +
+                    '<button type="button" class="btn btn-outline-light btn-sm py-0 px-1" style="font-size:0.7rem;" data-pass="' + panelEsc(result.db_pass) + '" onclick="navigator.clipboard.writeText(this.dataset.pass);this.innerHTML=\'<i class=\\\'bi bi-check\\\'></i>\';">' +
                     '<i class="bi bi-clipboard"></i></button></small></div>';
     }
     if (result.errors && result.errors.length > 0) {
         html += '<div class="p-2 rounded" style="background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.2);">' +
-            '<small style="color:#fbbf24;"><i class="bi bi-exclamation-triangle me-1"></i>Advertencias: ' + result.errors.join(', ') + '</small></div>';
+            '<small style="color:#fbbf24;"><i class="bi bi-exclamation-triangle me-1"></i>Advertencias: ' + panelEsc(result.errors.join(', ')) + '</small></div>';
     }
     return html;
 }
@@ -1274,7 +1276,7 @@ function buildReconnectResultHtml(status) {
         html += '<div style="max-height:200px;overflow-y:auto;padding:10px;font-family:monospace;font-size:0.78rem;background:#0f172a;border-radius:8px;border:1px solid #1e293b;margin-bottom:10px;">';
         status.logs.forEach(function(line) {
             var color = line.indexOf('ERROR') !== -1 ? '#ef4444' : '#94a3b8';
-            html += '<div style="color:' + color + ';">' + line + '</div>';
+            html += '<div style="color:' + color + ';">' + panelEsc(line) + '</div>';
         });
         html += '</div>';
     }
@@ -1336,14 +1338,15 @@ function populateVhostFolders(folders) {
             if (f.project) {
                 var colors = {Laravel: '#ef4444', MuseDock: '#a855f7', WordPress: '#3b82f6', Zend: '#22c55e', WebTV: '#f97316'};
                 var color = colors[f.project] || '#6b7280';
-                projectBadge = ' <span class="badge" style="background:' + color + ';font-size:0.65rem;">' + f.project + '</span>';
+                projectBadge = ' <span class="badge" style="background:' + color + ';font-size:0.65rem;">' + panelEsc(f.project) + '</span>';
             }
             var httpdocsBadge = f.has_httpdocs ? ' <span class="badge bg-secondary" style="font-size:0.65rem;">httpdocs</span>' : '';
+            var subId = panelEsc(String(f.name).replace(/\./g, '-'));
             html += '<div class="form-check mb-1">' +
-                '<input type="checkbox" class="form-check-input migrate-subdomain-cb" name="migrate_subdomains[]" value="' + f.name + '" id="sub-' + f.name.replace(/\./g, '-') + '" checked>' +
-                '<label class="form-check-label small" for="sub-' + f.name.replace(/\./g, '-') + '">' +
-                '<i class="bi bi-globe2 text-info me-1"></i><strong>' + f.name + '</strong>' +
-                ' <span class="text-muted">(' + f.size + ')</span>' +
+                '<input type="checkbox" class="form-check-input migrate-subdomain-cb" name="migrate_subdomains[]" value="' + panelEsc(f.name) + '" id="sub-' + subId + '" checked>' +
+                '<label class="form-check-label small" for="sub-' + subId + '">' +
+                '<i class="bi bi-globe2 text-info me-1"></i><strong>' + panelEsc(f.name) + '</strong>' +
+                ' <span class="text-muted">(' + panelEsc(f.size) + ')</span>' +
                 projectBadge + httpdocsBadge +
                 '</label></div>';
         });
@@ -1359,10 +1362,10 @@ function populateVhostFolders(folders) {
         var html2 = '';
         otherFolders.forEach(function(f) {
             html2 += '<div class="form-check mb-1">' +
-                '<input type="checkbox" class="form-check-input migrate-folder-cb" name="migrate_folders[]" value="' + f.name + '" id="folder-' + f.name.replace(/[^a-zA-Z0-9]/g, '-') + '">' +
+                '<input type="checkbox" class="form-check-input migrate-folder-cb" name="migrate_folders[]" value="' + panelEsc(f.name) + '" id="folder-' + f.name.replace(/[^a-zA-Z0-9]/g, '-') + '">' +
                 '<label class="form-check-label small" for="folder-' + f.name.replace(/[^a-zA-Z0-9]/g, '-') + '">' +
-                '<i class="bi bi-folder text-warning me-1"></i>' + f.name +
-                ' <span class="text-muted">(' + f.size + ')</span>' +
+                '<i class="bi bi-folder text-warning me-1"></i>' + panelEsc(f.name) +
+                ' <span class="text-muted">(' + panelEsc(f.size) + ')</span>' +
                 '</label></div>';
         });
         folderList.innerHTML = html2;

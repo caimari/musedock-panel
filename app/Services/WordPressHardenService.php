@@ -120,19 +120,31 @@ class WordPressHardenService
 
     // ───────────────────────── Rutas de Caddy ─────────────────────────
 
-    private static function caddy(string $method, string $path, $body = null): array
+    /** Devuelve [código, cuerpo, etag]. $ifMatch: ETag de un GET previo (Caddy responde 412 si cambió). */
+    private static function caddy(string $method, string $path, $body = null, string $ifMatch = ''): array
     {
         $api = rtrim((string)((require PANEL_ROOT . '/config/panel.php')['caddy']['api_url'] ?? 'http://localhost:2019'), '/');
+        $etag = '';
+        $headers = ['Content-Type: application/json'];
+        if ($ifMatch !== '') {
+            $headers[] = 'If-Match: ' . $ifMatch;
+        }
         $ch = curl_init($api . $path);
         curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15,
-            CURLOPT_HTTPHEADER => ['Content-Type: application/json']]);
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$etag): int {
+                if (stripos($line, 'etag:') === 0) {
+                    $etag = trim(substr($line, 5));
+                }
+                return strlen($line);
+            }]);
         if ($body !== null) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body, JSON_UNESCAPED_SLASHES));
         }
         $out = (string)curl_exec($ch);
         $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
         curl_close($ch);
-        return [$code, $out];
+        return [$code, $out, $etag];
     }
 
     /**
@@ -481,20 +493,72 @@ class WordPressHardenService
     /** Ruta al principio de srv0: IPs baneadas (por cabecera de Cloudflare) → 403. */
     public static function syncBanRoute(): bool
     {
+        // Auditoría 2026-11-30: antes se miraba solo GET /id/<id> y, si no daba 200, se
+        // insertaba en routes/0. Con un 404/timeout pasajero (o una ruta repuesta desde una
+        // foto vieja) quedaban DOS rutas con el mismo @id; /id/ solo apunta a una, así que la
+        // otra se quedaba con IPs viejas para siempre. Ahora se lee la lista entera, se buscan
+        // las rutas de baneo por @id Y por contenido, y cada escritura va por índice con
+        // If-Match (ETag de esa misma lectura): si la lista cambió entretanto, Caddy responde
+        // 412 y se vuelve a leer. Nunca se inserta si ya existe alguna; si hay duplicadas,
+        // se actualizan todas (no se borran solas mientras haya IPs baneadas).
         $ips = array_keys(self::banlist(static fn($l) => $l));
-        [$c] = self::caddy('GET', '/id/' . self::BANLIST_ID);
-        if (!$ips) {
-            if ($c === 200) {
-                self::caddy('DELETE', '/id/' . self::BANLIST_ID);
+        $route = $ips ? ['@id' => self::BANLIST_ID, 'match' => [['header' => ['Cf-Connecting-Ip' => array_values($ips)]]],
+            'handle' => [['handler' => 'static_response', 'status_code' => 403, 'body' => "403 - acceso bloqueado temporalmente\n", 'close' => true]],
+            'terminal' => true] : null;
+        $base = '/config/apps/http/servers/srv0/routes';
+        for ($try = 0; $try < 8; $try++) {
+            [$c, $j, $etag] = self::caddy('GET', $base);
+            $routes = $c === 200 ? json_decode($j, true) : null;
+            if (!is_array($routes) || $etag === '') {
+                return false; // sin lectura fiable no se escribe nada
             }
+            $found = [];
+            foreach ($routes as $i => $r) {
+                if (is_array($r) && self::isBanRoute($r)) {
+                    $found[] = (int)$i;
+                }
+            }
+            if ($route === null) {
+                if (!$found) {
+                    return true;
+                }
+                // Sin IPs: fuera la(s) de baneo, de la última a la primera.
+                [$pc] = self::caddy('DELETE', $base . '/' . max($found), null, $etag);
+            } elseif (!$found) {
+                [$pc] = self::caddy('PUT', $base . '/0', $route, $etag);
+            } else {
+                $pending = array_values(array_filter($found, static fn($i) => $routes[$i] != $route));
+                if (!$pending) {
+                    if (count($found) > 1) {
+                        error_log('[WordPressHarden] ' . count($found) . ' rutas ' . self::BANLIST_ID
+                            . ' en srv0 (índices ' . implode(',', $found) . '); sobran ' . (count($found) - 1));
+                    }
+                    return true;
+                }
+                [$pc] = self::caddy('PATCH', $base . '/' . $pending[0], $route, $etag);
+            }
+            if ($pc === 412) {
+                continue; // la lista cambió entre la lectura y la escritura: releer
+            }
+            if ($pc < 200 || $pc >= 300) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /** ¿Es una ruta de baneo nuestra? Por @id o por contenido (cabecera Cf-Connecting-Ip → 403 fijo). */
+    private static function isBanRoute(array $r): bool
+    {
+        if (($r['@id'] ?? '') === self::BANLIST_ID) {
             return true;
         }
-        $route = ['@id' => self::BANLIST_ID, 'match' => [['header' => ['Cf-Connecting-Ip' => array_values($ips)]]],
-            'handle' => [['handler' => 'static_response', 'status_code' => 403, 'body' => "403 - acceso bloqueado temporalmente\n", 'close' => true]],
-            'terminal' => true];
-        [$pc] = $c === 200 ? self::caddy('PATCH', '/id/' . self::BANLIST_ID, $route)
-            : self::caddy('PUT', '/config/apps/http/servers/srv0/routes/0', $route);
-        return $pc >= 200 && $pc < 300;
+        $m = $r['match'] ?? [];
+        $h = $r['handle'][0] ?? [];
+        return is_array($m) && count($m) === 1 && is_array($m[0] ?? null) && array_keys($m[0]) === ['header']
+            && is_array($m[0]['header']) && array_keys($m[0]['header']) === ['Cf-Connecting-Ip']
+            && ($h['handler'] ?? '') === 'static_response' && (int)($h['status_code'] ?? 0) === 403
+            && str_starts_with((string)($h['body'] ?? ''), '403 - acceso bloqueado temporalmente');
     }
 
     public static function bannedCount(): int

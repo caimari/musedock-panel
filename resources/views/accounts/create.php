@@ -136,17 +136,21 @@
 
     usernameInput.addEventListener('input', function() { this.dataset.manual = '1'; });
 
-    function checkDns(domain) {
+    // Auditoría 2026-11-30: dominio tecleado, IPs y registros DNS escapados con panelEsc.
+    function checkDns(domainRaw) {
+        var domain = window.panelEsc(domainRaw);
         dnsResult.style.display = 'block';
         dnsResult.innerHTML = '<small class="text-muted"><i class="bi bi-hourglass-split me-1"></i>Checking DNS for ' + domain + '...</small>';
 
         fetch('/domains/check-dns', {
             method: 'POST',
             headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-            body: 'domain=' + encodeURIComponent(domain)
+            body: 'domain=' + encodeURIComponent(domainRaw)
         })
         .then(function(r) { return r.json(); })
         .then(function(data) {
+            data.server_ip = window.panelEsc(data.server_ip);
+            if (Array.isArray(data.records)) data.records = data.records.map(window.panelEsc);
             if (data.points_here) {
                 dnsResult.innerHTML = '<div class="p-2 rounded" style="background:rgba(34,197,94,0.1);border:1px solid rgba(34,197,94,0.3);"><small style="color:#22c55e;"><i class="bi bi-check-circle me-1"></i>DNS OK — ' + domain + ' points to this server (' + data.server_ip + '). SSL will be configured automatically.</small></div>';
             } else if (data.records && data.records.length > 0) {

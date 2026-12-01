@@ -218,7 +218,21 @@ class SystemService
         // Check if user already exists
         $check = shell_exec(sprintf('id -u %s 2>/dev/null', escapeshellarg($username)));
         if ($check !== null && trim($check) !== '') {
+            // Auditoría 2026-11-30: un usuario del sistema que no es de hosting (root, uid ≤ 1000,
+            // home fuera de /var/www/vhosts) nunca se «reutiliza» como usuario de una cuenta.
+            $why = self::protectedSystemUserReason($username);
+            if ($why !== null) {
+                self::safeLog('system.user_protected', $username, "createSystemUser rechazado: {$why}");
+                return null;
+            }
             return (int) trim($check);
+        }
+
+        // Auditoría 2026-11-30: un UID pedido de la franja del sistema (≤ 1000) no se reproduce;
+        // se asigna uno libre de la franja de hosting.
+        if ($forceUid !== null && $forceUid > 0 && $forceUid <= 1000) {
+            self::safeLog('system.uid_protected', $username, "UID {$forceUid} pedido para {$username} es del sistema: se asigna uno de la franja de hosting");
+            $forceUid = null;
         }
 
         // Decide the UID to use.
@@ -294,6 +308,40 @@ class SystemService
         } catch (\Throwable $e) {
             error_log("musedock safeLog({$event}): " . $e->getMessage());
         }
+    }
+
+    /**
+     * Auditoría 2026-11-30: ¿es un usuario del sistema que el panel no debe tocar nunca?
+     * Devuelve el motivo, o null si no existe o es un usuario de hosting. Se protege root,
+     * cualquier UID ≤ 1000 (incluido el 1000, el del administrador), los UID por encima de
+     * la franja de hosting (nobody…) y los que no tienen su home en /var/www/vhosts/
+     * (vmail, administradores). Las cuentas antiguas (1001-19999 con home en vhosts) valen.
+     */
+    public static function protectedSystemUserReason(string $username): ?string
+    {
+        if ($username === '') {
+            return null;
+        }
+        if (strtolower($username) === 'root') {
+            return 'root';
+        }
+        $line = trim((string)shell_exec(sprintf('getent passwd %s 2>/dev/null', escapeshellarg($username))));
+        if ($line === '') {
+            return null;
+        }
+        $p = explode(':', $line);
+        $uid = (int)($p[2] ?? 0);
+        $home = (string)($p[5] ?? '');
+        if ($uid <= 1000) {
+            return "UID {$uid} del sistema";
+        }
+        if ($uid > self::HOSTING_UID_MAX) {
+            return "UID {$uid} fuera de la franja de hosting";
+        }
+        if (!str_starts_with($home, '/var/www/vhosts/') || str_contains($home, '..')) {
+            return "home {$home} no es de un hosting";
+        }
+        return null;
     }
 
     /**
@@ -389,6 +437,17 @@ class SystemService
     {
         $info = self::getUserInfo($username);
         if (!$info) return ['error' => 'User does not exist'];
+
+        // Auditoría 2026-11-30: nunca se repara (UID, shell, grupos, contraseña) un usuario que no
+        // sea de hosting, ni se le pone un UID de la franja del sistema.
+        $why = self::protectedSystemUserReason($username);
+        if ($why !== null) {
+            self::safeLog('system.user_protected', $username, "repairSystemUser rechazado: {$why}");
+            return ['error' => "Usuario protegido: {$why}"];
+        }
+        if ($expectedUid !== null && $expectedUid > 0 && $expectedUid <= 1000) {
+            $expectedUid = null;
+        }
 
         $changes = [];
 
@@ -1242,20 +1301,56 @@ CONF;
      */
     private static function caddyCreatePath(string $caddyApi, string $path, mixed $value): array
     {
+        // INCIDENTE 2026-11-30: antes, un antepasado que no se podía LEER (timeout, 5xx) se daba
+        // por inexistente y se subía un nivel: con /apps/http/servers ilegible se hacía POST sobre
+        // /apps/http con un solo server (borraba todos los demás). Y un POST sobre una clave que
+        // SÍ existe la sustituye entera. Ahora: el antepasado debe existir CONFIRMADO, la clave
+        // que se crea debe NO existir CONFIRMADO, y cualquier lectura incierta aborta sin escribir.
         $segs = explode('/', trim($path, '/'));
         for ($i = count($segs) - 1; $i >= 0; $i--) {
             $anc = implode('/', array_slice($segs, 0, $i));
-            if ($i > 0 && !self::caddyPathExists($caddyApi, $anc)) {
-                continue;
+            if ($i > 0) {
+                $ancState = self::caddyPathState($caddyApi, $anc);
+                if ($ancState === 'unknown') {
+                    return [false, "estado incierto de {$anc}; no se escribe"];
+                }
+                if ($ancState === 'absent') {
+                    continue;
+                }
+            }
+            $target = ($anc === '' ? '' : $anc . '/') . $segs[$i];
+            if (self::caddyPathState($caddyApi, $target) !== 'absent') {
+                return [false, "{$target} existe o no se pudo confirmar que falte; no se sustituye"];
             }
             $nested = $value;
             for ($j = count($segs) - 1; $j > $i; $j--) {
                 $nested = [$segs[$j] => $nested];
             }
-            [$code, $resp] = self::caddyRequest('POST', "{$caddyApi}/config/" . ($anc === '' ? '' : $anc . '/') . $segs[$i], $nested);
+            [$code, $resp] = self::caddyRequest('POST', "{$caddyApi}/config/{$target}", $nested);
             return [$code >= 200 && $code < 300, $resp];
         }
         return [false, 'no existing ancestor'];
+    }
+
+    /**
+     * Estado FIABLE de una ruta de la config de Caddy: 'present', 'absent' o 'unknown'.
+     * Caddy responde 200 + «null» cuando una ruta no existe; cualquier otra cosa que no sea un
+     * 200 con contenido (timeout, 5xx, cuerpo vacío) es 'unknown' y NUNCA debe tratarse como
+     * «no existe» (de ahí venían los borrados de srv0). Relee hasta $tries veces.
+     */
+    private static function caddyPathState(string $caddyApi, string $path, int $tries = 3): string
+    {
+        for ($t = 0; $t < $tries; $t++) {
+            if ($t > 0) {
+                usleep(500000);
+            }
+            [$code, $body] = self::caddyRequest('GET', rtrim("{$caddyApi}/config/" . trim($path, '/'), '/'), null, 20);
+            $b = trim((string)$body);
+            if ($code >= 200 && $code < 300 && $b !== '') {
+                return $b === 'null' ? 'absent' : 'present';
+            }
+        }
+        return 'unknown';
     }
 
     private static function patchTlsPolicies(string $caddyApi, array $policies): void
@@ -1974,7 +2069,13 @@ CONF;
         // servers (srv0 con todas las webs incluido).
         $serverPath = "apps/http/servers/{$serverName}";
         $serverRaw = null;
-        if (!self::caddyPathExists($caddyApi, $serverPath)) {
+        // Auditoría 2026-11-30: tres estados; si no se puede leer el server, no se toca nada
+        // (antes un fallo de lectura se tomaba por «no existe» y se recreaba vacío).
+        $serverState = self::caddyPathState($caddyApi, $serverPath);
+        if ($serverState === 'unknown') {
+            return false;
+        }
+        if ($serverState === 'absent') {
             $initialServer = [
                 "listen" => [$panelListen],
                 "automatic_https" => ["disable_redirects" => true],
@@ -2640,8 +2741,13 @@ CONF;
         if (is_array($l4) && self::serversListenOnPort($l4, 80)) {
             return ['ok' => true, 'changed' => false, 'message' => 'el :80 lo atiende caddy-l4'];
         }
-        if (self::caddyPathExists($caddyApi, 'apps/http/servers/' . self::HTTP_REDIRECT_SERVER)) {
+        // Auditoría 2026-11-30: tres estados (un fallo de lectura no es «no existe»).
+        $redirState = self::caddyPathState($caddyApi, 'apps/http/servers/' . self::HTTP_REDIRECT_SERVER);
+        if ($redirState === 'present') {
             return ['ok' => true, 'changed' => false, 'message' => 'el servidor de redirección ya existe'];
+        }
+        if ($redirState === 'unknown') {
+            return ['ok' => false, 'changed' => false, 'message' => 'no se pudo leer la config de Caddy; no se toca el :80'];
         }
         $server = [
             'listen' => [':80'],
@@ -2692,7 +2798,18 @@ CONF;
         // Si falta, se crea SOLO srv0 colgándolo del antepasado existente (POST).
         // Antes había una cadena de PATCH sobre /servers, /apps/http y /apps que, al
         // sustituir el objeto entero, podía borrar los demás servers o TODAS las apps.
-        if (!self::caddyPathExists($caddyApi, 'apps/http/servers/srv0')) {
+        // INCIDENTE 2026-11-30 11:50 UTC: caddyPathExists() devuelve false también ante un error
+        // de lectura (timeout, 5xx, respuesta vacía). Con srv0 grande y Caddy ocupado recargando,
+        // la lectura falló y aquí se «creó» srv0 con routes=[] → POST sustituyó el server entero y
+        // se perdieron las rutas (también las del Caddyfile). Ahora solo se crea si Caddy CONFIRMA
+        // que no existe (HTTP 200 con cuerpo «null»), y se relee varias veces antes de decidir.
+        // Cualquier otra cosa = no se toca nada y se devuelve false.
+        $srv0State = self::caddyPathState($caddyApi, 'apps/http/servers/srv0');
+        if ($srv0State === 'unknown') {
+            error_log('[ensureCaddyHttpServerReady] no se pudo leer srv0 de forma fiable; no se toca Caddy');
+            return false;
+        }
+        if ($srv0State === 'absent') {
             [$created] = self::caddyCreatePath($caddyApi, 'apps/http/servers/srv0', ['listen' => $requiredListen, 'routes' => []]);
             if (!$created) {
                 return false;

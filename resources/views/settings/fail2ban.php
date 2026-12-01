@@ -468,10 +468,9 @@
         return S.fire(Object.assign({}, defaults, options || {}, { didOpen: defaults.didOpen }));
     }
 
+    // Auditoría 2026-11-30: textContent→innerHTML no escapaba comillas y escHtml se usa en value="…"; ahora delega en panelEsc.
     function escHtml(s) {
-        const d = document.createElement('div');
-        d.textContent = String(s || '');
-        return d.innerHTML;
+        return window.panelEsc(String(s || ''));
     }
 
     function setFail2BanConfigPassword(form, password) {
@@ -628,13 +627,14 @@
             return;
         }
 
+        // Auditoría 2026-11-30: JSON.stringify dentro de onclick="…" rompía el atributo; datos en data-* escapados y handler fijo.
         let html = '<div class="text-start"><table class="table table-sm table-striped table-bordered mb-0">';
         html += '<thead><tr><th>IP</th><th class="text-end">Acciones</th></tr></thead><tbody>';
         ips.forEach(function(ip) {
             html += '<tr><td><code>' + escHtml(ip) + '</code></td>';
             html += '<td class="text-end">';
-            html += '<button class="btn btn-outline-success btn-sm py-0 px-2 me-1" onclick="quickUnban(' + JSON.stringify(jailName) + ', ' + JSON.stringify(ip) + ')" title="Desbanear"><i class="bi bi-unlock"></i></button>';
-            html += '<button class="btn btn-outline-info btn-sm py-0 px-2" onclick="quickWhitelist(' + JSON.stringify(ip) + ')" title="Anadir a whitelist"><i class="bi bi-shield-check"></i></button>';
+            html += '<button class="btn btn-outline-success btn-sm py-0 px-2 me-1" data-jail="' + escHtml(jailName) + '" data-ip="' + escHtml(ip) + '" onclick="quickUnban(this.dataset.jail, this.dataset.ip)" title="Desbanear"><i class="bi bi-unlock"></i></button>';
+            html += '<button class="btn btn-outline-info btn-sm py-0 px-2" data-ip="' + escHtml(ip) + '" onclick="quickWhitelist(this.dataset.ip)" title="Anadir a whitelist"><i class="bi bi-shield-check"></i></button>';
             html += '</td></tr>';
         });
         html += '</tbody></table></div>';

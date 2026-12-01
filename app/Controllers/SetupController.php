@@ -14,15 +14,54 @@ use MuseDockPanel\View;
  */
 class SetupController
 {
+    /**
+     * Auditoría 2026-11-30: fail-closed. Antes cualquier excepción (BD caída un momento)
+     * abría /setup sin login y permitía crear un admin. Ahora:
+     *  - storage/.installed existe → setup desactivado para siempre;
+     *  - tabla panel_admins inexistente o vacía → 'needed';
+     *  - hay admins → 'done' (y se crea el candado);
+     *  - cualquier otro error → 'error' (index.php responde 503).
+     */
+    public static function setupState(): string
+    {
+        static $state = null;
+        if ($state !== null) {
+            return $state;
+        }
+        if (is_file(self::lockFile())) {
+            return $state = 'done';
+        }
+        try {
+            $exists = Database::fetchOne("SELECT to_regclass('public.panel_admins') IS NOT NULL AS present");
+            $present = $exists !== null && in_array($exists['present'] ?? null, [true, 1, '1', 't', 'true'], true);
+            if (!$present) {
+                return $state = 'needed';
+            }
+            $row = Database::fetchOne("SELECT COUNT(*) AS total FROM panel_admins");
+            if ((int)($row['total'] ?? 0) === 0) {
+                return $state = 'needed';
+            }
+            self::writeLock();
+            return $state = 'done';
+        } catch (\Throwable) {
+            return $state = 'error';
+        }
+    }
+
     public static function needsSetup(): bool
     {
-        try {
-            $admin = Database::fetchOne("SELECT id FROM panel_admins LIMIT 1");
-            return $admin === null;
-        } catch (\Throwable) {
-            // Database not ready — show setup
-            return true;
-        }
+        return self::setupState() === 'needed';
+    }
+
+    private static function lockFile(): string
+    {
+        return PANEL_ROOT . '/storage/.installed';
+    }
+
+    private static function writeLock(): void
+    {
+        @file_put_contents(self::lockFile(), date('c') . "\n", LOCK_EX);
+        @chmod(self::lockFile(), 0640);
     }
 
     public function index(): void
@@ -108,6 +147,8 @@ class SetupController
                 'email' => $email ?: null,
                 'role' => 'admin',
             ]);
+            // Candado: el asistente no vuelve a abrirse aunque la tabla quede vacía o la BD falle.
+            self::writeLock();
 
             $message = 'Panel instalado correctamente. Inicia sesion con tu cuenta de admin.';
             if ($firewallMode !== 'skip') {

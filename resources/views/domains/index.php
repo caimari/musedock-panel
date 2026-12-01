@@ -71,21 +71,36 @@ function renderDnsBadge(array $dns): string {
                 <p class="mt-2">No domains yet. Create a hosting account first.</p>
             </div>
         <?php else: ?>
-            <table class="table table-hover mb-0">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 p-3" style="border-bottom:1px solid #334155;">
+                <div class="input-group input-group-sm" style="max-width:360px;">
+                    <span class="input-group-text" style="background:#1e293b;border-color:#334155;color:#94a3b8;"><i class="bi bi-search"></i></span>
+                    <input type="text" id="domSearch" class="form-control form-control-sm" style="background:#0f172a;border-color:#334155;color:#e2e8f0;" placeholder="Buscar dominio, cuenta, cliente..." autocomplete="off">
+                </div>
+                <div class="d-flex align-items-center gap-2">
+                    <small class="text-muted">Mostrar</small>
+                    <select id="domPageSize" class="form-select form-select-sm" style="width:auto;background:#0f172a;border-color:#334155;color:#e2e8f0;">
+                        <option value="10">10</option>
+                        <option value="25">25</option>
+                        <option value="50">50</option>
+                        <option value="100">100</option>
+                        <option value="0">Todos</option>
+                    </select>
+                </div>
+            </div>
+            <table class="table table-hover mb-0" id="domainsTable">
                 <thead>
                     <tr>
-                        <th class="ps-3">Domain</th>
-                        <th>DNS Status</th>
-                        <th>Account</th>
-                        <th>Customer</th>
-                        <th>Status</th>
-                        <th>Created</th>
+                        <?php
+                        $cols = [['Domain', 'text', 'ps-3'], ['DNS Status', 'dns', ''], ['Account', 'text', ''], ['Customer', 'text', ''], ['Status', 'text', ''], ['Created', 'date', '']];
+                        foreach ($cols as $i => [$label, $type, $cls]): ?>
+                        <th class="<?= $cls ?> dom-sortable" data-col="<?= $i ?>" data-type="<?= $type ?>" style="cursor:pointer;user-select:none;"><?= $label ?> <i class="bi bi-chevron-expand text-muted" style="font-size:0.6rem;"></i></th>
+                        <?php endforeach; ?>
                     </tr>
                 </thead>
                 <tbody>
                     <?php foreach ($accountDomains as $acc): ?>
                     <?php $dns = ['status' => 'pending', 'ips' => []]; ?>
-                    <tr>
+                    <tr class="dom-main" data-grp="<?= (int)$acc['id'] ?>" data-sort-date="<?= View::e($acc['created_at']) ?>">
                         <td class="ps-3">
                             <a href="/accounts/<?= $acc['id'] ?>" class="text-info text-decoration-none fw-semibold"><?= View::e($acc['domain']) ?></a>
                             <a href="https://<?= View::e($acc['domain']) ?>" target="_blank" class="ms-1" style="color:#64748b;font-size:0.75rem;" title="Open site"><i class="bi bi-box-arrow-up-right"></i></a>
@@ -115,7 +130,7 @@ function renderDnsBadge(array $dns): string {
                         foreach ($accAliases as $alias):
                             $aliasDns = ['status' => 'pending', 'ips' => []];
                     ?>
-                    <tr style="background: rgba(56,189,248,0.03);">
+                    <tr class="dom-child" data-grp="<?= (int)$acc['id'] ?>" style="background: rgba(56,189,248,0.03);">
                         <td class="ps-3">
                             <span class="text-muted me-2">&darr;</span>
                             <a href="https://<?= View::e($alias['domain']) ?>" target="_blank" class="text-info text-decoration-none">
@@ -135,7 +150,7 @@ function renderDnsBadge(array $dns): string {
                             $subDomain = $sub['subdomain'];
                             $subDns = ['status' => 'pending', 'ips' => []];
                     ?>
-                    <tr style="background: rgba(168,85,247,0.03);">
+                    <tr class="dom-child" data-grp="<?= (int)$acc['id'] ?>" style="background: rgba(168,85,247,0.03);">
                         <td class="ps-3">
                             <span class="text-muted me-2" style="margin-left:0.5rem;">&rdsh;</span>
                             <a href="/accounts/<?= $acc['id'] ?>/subdomains" class="text-info text-decoration-none">
@@ -152,6 +167,13 @@ function renderDnsBadge(array $dns): string {
                     <?php endforeach; ?>
                 </tbody>
             </table>
+            <div id="domNoResults" class="p-3 text-center text-muted" style="display:none;">
+                <i class="bi bi-search me-1"></i> No se encontraron resultados.
+            </div>
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 p-3" style="border-top:1px solid #334155;">
+                <small class="text-muted" id="domInfo"></small>
+                <div class="btn-group btn-group-sm" id="domPager"></div>
+            </div>
         <?php endif; ?>
     </div>
 </div>
@@ -330,6 +352,113 @@ function renderDnsBadge(array $dns): string {
 </div>
 
 <script>
+// Tabla «All Domains»: buscar, ordenar y paginar en el navegador. Cada hosting
+// forma un grupo con sus alias y subdominios: se filtran, ordenan y paginan juntos.
+(function() {
+    var table = document.getElementById('domainsTable');
+    if (!table) return;
+    var tbody = table.tBodies[0];
+    var groups = [], byId = {};
+    Array.prototype.forEach.call(tbody.rows, function(tr) {
+        var id = tr.dataset.grp;
+        if (tr.classList.contains('dom-main')) { byId[id] = {main: tr, kids: [], text: '', match: true}; groups.push(byId[id]); }
+        else if (byId[id]) byId[id].kids.push(tr);
+    });
+    groups.forEach(function(g) {
+        g.text = [g.main].concat(g.kids).map(function(r) { return r.textContent; }).join(' ').toLowerCase().replace(/\s+/g, ' ');
+    });
+
+    var search = document.getElementById('domSearch');
+    var sizeSel = document.getElementById('domPageSize');
+    var info = document.getElementById('domInfo');
+    var pager = document.getElementById('domPager');
+    var noRes = document.getElementById('domNoResults');
+    var page = 1, sortCol = -1, sortAsc = true;
+    var size = 25;
+    try { var s = parseInt(localStorage.getItem('domPageSize')); if ([0, 10, 25, 50, 100].indexOf(s) !== -1) size = s; } catch (e) {}
+    sizeSel.value = String(size);
+
+    function cellText(g, col) {
+        var c = g.main.children[col];
+        if (!c) return '';
+        var b = c.querySelector('.dns-badge');
+        return (b ? b.textContent : c.textContent).replace(/\s+/g, ' ').trim().toLowerCase();
+    }
+    function render() {
+        var list = groups.filter(function(g) { return g.match; });
+        var total = list.length;
+        var pages = size === 0 ? 1 : Math.max(1, Math.ceil(total / size));
+        if (page > pages) page = pages;
+        var from = size === 0 ? 0 : (page - 1) * size;
+        var to = size === 0 ? total : Math.min(total, from + size);
+        var shown = {};
+        list.slice(from, to).forEach(function(g) { shown[g.main.dataset.grp] = true; });
+        groups.forEach(function(g) {
+            var v = !!shown[g.main.dataset.grp];
+            g.main.style.display = v ? '' : 'none';
+            g.kids.forEach(function(k) { k.style.display = v ? '' : 'none'; });
+        });
+        noRes.style.display = total === 0 ? '' : 'none';
+        info.textContent = total === 0 ? '' : 'Mostrando ' + (from + 1) + '–' + to + ' de ' + total + ' dominios principales' + (total !== groups.length ? ' (filtrados de ' + groups.length + ')' : '');
+        pager.innerHTML = '';
+        if (pages > 1) {
+            var add = function(label, p, disabled, active) {
+                var b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'btn btn-outline-secondary' + (active ? ' active' : '');
+                b.disabled = !!disabled;
+                b.textContent = label;
+                b.addEventListener('click', function() { page = p; render(); });
+                pager.appendChild(b);
+            };
+            add('«', page - 1, page === 1);
+            var lo = Math.max(1, page - 2), hi = Math.min(pages, page + 2);
+            if (lo > 1) { add('1', 1, false, page === 1); if (lo > 2) add('…', page, true); }
+            for (var p = lo; p <= hi; p++) add(String(p), p, false, p === page);
+            if (hi < pages) { if (hi < pages - 1) add('…', page, true); add(String(pages), pages, false, page === pages); }
+            add('»', page + 1, page === pages);
+        }
+    }
+    function applyFilter() {
+        var q = search.value.toLowerCase().trim().replace(/\s+/g, ' ');
+        groups.forEach(function(g) { g.match = !q || g.text.indexOf(q) !== -1; });
+        page = 1;
+        render();
+    }
+    function applySort() {
+        var type = table.querySelector('.dom-sortable[data-col="' + sortCol + '"]').dataset.type;
+        groups.sort(function(a, b) {
+            var r;
+            if (type === 'date') r = (a.main.dataset.sortDate || '').localeCompare(b.main.dataset.sortDate || '');
+            else r = cellText(a, sortCol).localeCompare(cellText(b, sortCol), undefined, {numeric: true});
+            return sortAsc ? r : -r;
+        });
+        groups.forEach(function(g) { tbody.appendChild(g.main); g.kids.forEach(function(k) { tbody.appendChild(k); }); });
+    }
+    table.querySelectorAll('.dom-sortable').forEach(function(th) {
+        th.addEventListener('click', function() {
+            var col = parseInt(th.dataset.col);
+            if (sortCol === col) sortAsc = !sortAsc; else { sortCol = col; sortAsc = true; }
+            table.querySelectorAll('.dom-sortable i').forEach(function(i) { i.className = 'bi bi-chevron-expand text-muted'; });
+            th.querySelector('i').className = 'bi ' + (sortAsc ? 'bi-chevron-up' : 'bi-chevron-down') + ' text-info';
+            applySort();
+            page = 1;
+            render();
+        });
+    });
+    search.addEventListener('input', applyFilter);
+    sizeSel.addEventListener('change', function() {
+        size = parseInt(sizeSel.value) || 0;
+        try { localStorage.setItem('domPageSize', String(size)); } catch (e) {}
+        page = 1;
+        render();
+    });
+    document.addEventListener('keydown', function(e) {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'k') { e.preventDefault(); search.focus(); search.select(); }
+    });
+    render();
+})();
+
 function confirmDeleteRedirect(id, domain) {
     Swal.fire({
         title: '<i class="bi bi-exclamation-triangle me-2" style="color:#ef4444;"></i>Eliminar redirect',

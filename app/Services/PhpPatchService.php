@@ -17,13 +17,19 @@ use MuseDockPanel\Settings;
  */
 class PhpPatchService
 {
-    /** Versión mínima corregida por rama (CVE-2026-109618/109619). 8.1: paquete 8.1.34-9 de Ondřej Surý. */
+    /**
+     * Versión mínima corregida por rama. Auditoría 2026-11-30: publicaciones del 19-11-2026
+     * (8.2.36, 8.3.37, 8.4.28, 8.5.13). 8.1 ya no tiene soporte oficial de php.net: solo hay
+     * los parches que retroporta Ondřej Surý; se exige su paquete actual, 8.1.34-14 (el que
+     * tiene instalado mortadelo). Antes: 8.1.34-9 / 8.2.35 / 8.3.36 / 8.4.27 / 8.5.12
+     * (CVE-2026-109618/109619).
+     */
     public const MINIMUM = [
-        '8.1' => '8.1.34-9',
-        '8.2' => '8.2.35',
-        '8.3' => '8.3.36',
-        '8.4' => '8.4.27',
-        '8.5' => '8.5.12',
+        '8.1' => '8.1.34-14',
+        '8.2' => '8.2.36',
+        '8.3' => '8.3.37',
+        '8.4' => '8.4.28',
+        '8.5' => '8.5.13',
     ];
 
     /** Se repite el mismo aviso como mucho cada tantas horas (si no cambia nada). */

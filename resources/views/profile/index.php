@@ -74,6 +74,11 @@
                             <input type="email" name="email" class="form-control" value="<?= View::e($admin['email'] ?? '') ?>" placeholder="admin@ejemplo.com">
                             <div class="form-text text-muted">Opcional. Para notificaciones del panel.</div>
                         </div>
+                        <div class="col">
+                            <label class="form-label">Contrasena actual</label>
+                            <input type="password" name="current_password_email" class="form-control" required autocomplete="current-password">
+                            <div class="form-text text-muted">Necesaria para cambiar el email.</div>
+                        </div>
                         <div class="col-auto">
                             <button type="submit" class="btn btn-primary"><i class="bi bi-check-lg me-1"></i>Guardar</button>
                         </div>

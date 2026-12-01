@@ -76,11 +76,23 @@ class MigrationController
 
         $filename = preg_replace('/[^A-Za-z0-9._-]/', '_', basename((string)parse_url($url, PHP_URL_PATH)));
         $filename = ltrim($filename, '.') ?: 'descarga';
-        $tmpFile = "/tmp/migration_{$account['username']}_{$filename}";
+        // Auditoría 2026-11-30: antes /tmp/migration_<usuario>_<fichero> (nombre predecible en un
+        // /tmp que ven los hostings) y tar/unzip/cp/chown como root dentro de la carpeta del
+        // cliente (sus enlaces simbólicos llevaban la escritura fuera, p. ej. a /etc). Ahora el
+        // temporal es privado (root 0700, nombre aleatorio) y se extrae/copia COMO EL USUARIO.
+        $user = (string)$account['username'];
+        $homeDir = rtrim((string)$account['home_dir'], '/');
+        $tmpFile = \MuseDockPanel\Services\UserExecService::createPrivateFile('migration_url_');
+        if ($tmpFile === null || !\MuseDockPanel\Services\UserExecService::isValidUser($user)) {
+            Flash::set('error', 'No se pudo preparar la descarga (directorio temporal privado o usuario no válido).');
+            Router::redirect('/accounts/' . $params['id'] . '/migrate');
+            return;
+        }
 
-        shell_exec(sprintf('wget -q -O %s -- %s 2>&1', escapeshellarg($tmpFile), escapeshellarg($url)));
+        \MuseDockPanel\Services\UserExecService::run(['wget', '-q', '-O', $tmpFile, '--', $url]);
 
-        if (!file_exists($tmpFile) || filesize($tmpFile) === 0) {
+        clearstatcache(true, $tmpFile);
+        if (!\MuseDockPanel\Services\UserExecService::isPrivateFile($tmpFile) || filesize($tmpFile) === 0) {
             Flash::set('error', 'Descarga fallida. Verifica la URL.');
             @unlink($tmpFile);
             Router::redirect('/accounts/' . $params['id'] . '/migrate');
@@ -92,19 +104,28 @@ class MigrationController
         if ($decompress) {
             $ext = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
             if ($ext === 'gz' || str_ends_with($filename, '.tar.gz') || str_ends_with($filename, '.tgz')) {
-                shell_exec(sprintf('tar xzf %s -C %s 2>&1', escapeshellarg($tmpFile), escapeshellarg($targetDir)));
+                $res = \MuseDockPanel\Services\UserExecService::extractTar($user, $tmpFile, $targetDir, $homeDir, true);
             } elseif ($ext === 'zip') {
-                shell_exec(sprintf('unzip -o %s -d %s 2>&1', escapeshellarg($tmpFile), escapeshellarg($targetDir)));
+                $res = \MuseDockPanel\Services\UserExecService::extractZip($user, $tmpFile, $targetDir, $homeDir);
             } else {
-                shell_exec(sprintf('cp %s %s/ 2>&1', escapeshellarg($tmpFile), escapeshellarg($targetDir)));
+                $res = \MuseDockPanel\Services\UserExecService::copyInto($user, $tmpFile, $targetDir, $homeDir, $filename);
             }
-            shell_exec(sprintf('chown -R %s:www-data %s 2>&1', escapeshellarg($account['username']), escapeshellarg($targetDir)));
             @unlink($tmpFile);
+            if (empty($res['ok'])) {
+                Flash::set('error', 'No se pudo extraer en ' . $targetDir . ': ' . substr((string)($res['out'] ?? $res['error'] ?? ''), 0, 300));
+                Router::redirect('/accounts/' . $params['id'] . '/migrate');
+                return;
+            }
             LogService::log('migration.url', $account['domain'], "Downloaded and extracted {$filename} ({$fileSize} MB)");
             Flash::set('success', "Descargado y extraido {$filename} ({$fileSize} MB) en {$targetDir}");
         } else {
-            shell_exec(sprintf('mv %s %s/%s 2>&1', escapeshellarg($tmpFile), escapeshellarg($targetDir), escapeshellarg($filename)));
-            shell_exec(sprintf('chown %s:www-data %s/%s 2>&1', escapeshellarg($account['username']), escapeshellarg($targetDir), escapeshellarg($filename)));
+            $res = \MuseDockPanel\Services\UserExecService::copyInto($user, $tmpFile, $targetDir, $homeDir, $filename);
+            @unlink($tmpFile);
+            if (empty($res['ok'])) {
+                Flash::set('error', 'No se pudo copiar en ' . $targetDir . ': ' . (string)($res['error'] ?? ''));
+                Router::redirect('/accounts/' . $params['id'] . '/migrate');
+                return;
+            }
             LogService::log('migration.url', $account['domain'], "Downloaded {$filename} ({$fileSize} MB)");
             Flash::set('success', "Descargado {$filename} ({$fileSize} MB) en {$targetDir}");
         }
@@ -639,6 +660,38 @@ class MigrationController
     }
 
     /**
+     * Auditoría 2026-11-30: volcados pendientes en /tmp, pero SOLO los que creó el panel (root):
+     * /tmp lo comparten todos los hostings y cualquiera podía dejar ahí un mdpdb_*.sql con
+     * `\! comando` que «Retomar» importaba como root. Se descartan enlaces simbólicos, ficheros
+     * de otro dueño y los que otro usuario pueda escribir. Más recientes primero.
+     */
+    private function ownPendingDumps(): array
+    {
+        $euid = function_exists('posix_geteuid') ? posix_geteuid() : 0;
+        $out = [];
+        foreach (glob('/tmp/mdpdb_*.sql') ?: [] as $f) {
+            clearstatcache(true, $f);
+            if (is_link($f) || !is_file($f) || @fileowner($f) !== $euid || ((int)@fileperms($f) & 0022) !== 0) {
+                continue;
+            }
+            $out[] = $f;
+        }
+        usort($out, fn($a, $b) => filemtime($b) - filemtime($a));
+        return $out;
+    }
+
+    /** Auditoría 2026-11-30: el fichero de estado solo vale si lo escribió el panel (root, sin enlace). */
+    private function readOwnStatus(string $statusFile): array
+    {
+        $euid = function_exists('posix_geteuid') ? posix_geteuid() : 0;
+        clearstatcache(true, $statusFile);
+        if (is_link($statusFile) || !is_file($statusFile) || @fileowner($statusFile) !== $euid) {
+            return [];
+        }
+        return json_decode((string)file_get_contents($statusFile), true) ?: [];
+    }
+
+    /**
      * Write migration status to file (for resilience / reconnection)
      */
     private function writeStatus(string $token, array $status): void
@@ -662,11 +715,11 @@ class MigrationController
             echo json_encode(['active' => false]);
             return;
         }
-        $status = json_decode(file_get_contents($statusFile), true) ?: ['active' => false];
+        $status = $this->readOwnStatus($statusFile) ?: ['active' => false];
 
         // Check if there's a pending DB dump that can be resumed
         if (!empty($status['active']) && empty($status['done'])) {
-            $pendingDumps = glob('/tmp/mdpdb_*.sql');
+            $pendingDumps = $this->ownPendingDumps();
             $status['has_pending_dump'] = !empty($pendingDumps);
             if ($status['has_pending_dump']) {
                 $status['pending_dump_file'] = $pendingDumps[0];
@@ -712,23 +765,29 @@ class MigrationController
         }
 
         $statusFile = $this->statusFilePath($token);
-        $status = file_exists($statusFile) ? (json_decode(file_get_contents($statusFile), true) ?: []) : [];
+        $status = $this->readOwnStatus($statusFile);
 
-        // Find pending dump (use most recent one)
-        $pendingDumps = glob('/tmp/mdpdb_*.sql');
+        // Find pending dump (use most recent one) — solo los creados por el panel
+        $pendingDumps = $this->ownPendingDumps();
         if (empty($pendingDumps)) {
             @unlink($statusFile);
             echo json_encode(['ok' => false, 'error' => 'No hay dump SQL pendiente.', 'logs' => []]);
             return;
         }
 
-        // Sort by modification time, newest first
-        usort($pendingDumps, fn($a, $b) => filemtime($b) - filemtime($a));
         $dumpFile = $pendingDumps[0];
         $dumpSize = round(filesize($dumpFile) / 1048576, 1);
         $localDbName = str_replace(['.', '-'], '_', $account['username']) . '_db';
         $localDbUser = $account['username'];
-        $localDbPass = $status['db_pass'] ?? bin2hex(random_bytes(12));
+        // Auditoría 2026-11-30: la contraseña va a SQL como root: solo el formato que genera el panel.
+        $localDbPass = (string)($status['db_pass'] ?? '');
+        if (!preg_match('/^[a-f0-9]{16,64}$/', $localDbPass)) {
+            $localDbPass = bin2hex(random_bytes(12));
+        }
+        if (!preg_match('/^[a-z][a-z0-9_-]{0,31}$/i', (string)$localDbUser)) {
+            echo json_encode(['ok' => false, 'error' => 'Usuario de hosting no válido.', 'logs' => []]);
+            return;
+        }
 
         $logs[] = "Retomando — dump pendiente: {$dumpSize} MB";
 
@@ -754,7 +813,7 @@ class MigrationController
             }
             $logs[] = "BD {$localDbName} y usuario listos.";
             $logs[] = 'Importando dump SQL...';
-            $importOut = shell_exec(sprintf('mysql %s < %s 2>&1', escapeshellarg($localDbName), escapeshellarg($dumpFile)));
+            $importOut = shell_exec(sprintf('mysql --sandbox %s < %s 2>&1',escapeshellarg($localDbName), escapeshellarg($dumpFile)));
             if ($importOut && stripos($importOut, 'ERROR') !== false) {
                 $logs[] = 'WARN: ' . substr(trim($importOut), 0, 300);
             }
@@ -1285,16 +1344,21 @@ class MigrationController
         $this->sendSSE('step', 'Descomprimiendo', $st);
         $this->sendSSE('progress', json_encode(['type' => 'extract', 'indeterminate' => true]), $st);
 
-        // Extract as root (panel user may not have write perms to target dir), then chown
-        $extractOutput = shell_exec(sprintf('tar xzf %s -C %s 2>&1',
-            escapeshellarg($localBackup), escapeshellarg($targetDir)));
-        if (!empty(trim($extractOutput ?? ''))) {
-            $this->sendSSE('log', 'tar: ' . substr(trim($extractOutput), 0, 300), $st);
+        // Auditoría 2026-11-30: antes tar como root en la carpeta del cliente y chown -R después
+        // (un enlace simbólico del cliente llevaba la extracción fuera del hosting y root conservaba
+        // dueños/setuid del archivo). Ahora se extrae COMO EL USUARIO, sin dueños ni permisos del
+        // archivo, y el chown no sigue enlaces.
+        $extractRes = \MuseDockPanel\Services\UserExecService::extractTar(
+            (string)$account['username'], $localBackup, $targetDir, rtrim((string)$account['home_dir'], '/'), true);
+        if (!empty(trim((string)($extractRes['out'] ?? '')))) {
+            $this->sendSSE('log', 'tar: ' . substr(trim((string)$extractRes['out']), 0, 300), $st);
         }
-
-        // Fix ownership
-        shell_exec(sprintf('chown -R %s:www-data %s 2>&1',
-            escapeshellarg($account['username']), escapeshellarg($targetDir)));
+        if (empty($extractRes['ok']) && str_starts_with((string)($extractRes['out'] ?? ''), 'Destino no válido')) {
+            @unlink($localBackup);
+            $this->sendSSE('error', 'No se puede extraer en ' . $targetDir . ': ' . $extractRes['out'], $st);
+            $this->sendSSE('done', json_encode(['ok' => false]), $st);
+            return;
+        }
 
         // Verify extraction worked
         clearstatcache();
@@ -1339,10 +1403,18 @@ class MigrationController
                     if (is_dir($wpSrc)) {
                         $wpDownloaded = true;
                         // rsync core files (excluding wp-config.php and wp-content)
-                        shell_exec(sprintf('rsync -a --exclude=wp-config.php --exclude=wp-content %s/ %s/ 2>&1',
-                            escapeshellarg($wpSrc), escapeshellarg($targetDir)));
-                        shell_exec(sprintf('chown -R %s:www-data %s 2>&1',
-                            escapeshellarg($account['username']), escapeshellarg($targetDir)));
+                        // Auditoría 2026-11-30: como el usuario (no root) y sin seguir enlaces del
+                        // destino; el destino se comprueba dentro del hosting.
+                        $wpHome = rtrim((string)$account['home_dir'], '/');
+                        $wpDest = \MuseDockPanel\Services\UserExecService::safeDirWithin($targetDir, $wpHome);
+                        if ($wpDest !== null) {
+                            @chmod($wpTmpDir, 0755);
+                            \MuseDockPanel\Services\UserExecService::asUser((string)$account['username'], [
+                                'rsync', '-rlt', '--no-o', '--no-g', '--chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r',
+                                '--exclude=wp-config.php', '--exclude=wp-content', $wpSrc . '/', $wpDest . '/',
+                            ]);
+                            \MuseDockPanel\Services\UserExecService::chownTree((string)$account['username'], $wpDest, $wpHome);
+                        }
 
                         // Verify repair
                         $stillMissing = [];
@@ -1654,7 +1726,7 @@ class MigrationController
                         $errors[] = 'PostgreSQL import issues';
                     }
                 } else {
-                    $importOutput = shell_exec(sprintf('mysql %s < %s 2>&1', escapeshellarg($localDbName), escapeshellarg($dumpFile)));
+                    $importOutput = shell_exec(sprintf('mysql --sandbox %s < %s 2>&1',escapeshellarg($localDbName), escapeshellarg($dumpFile)));
                     if ($importOutput !== null && stripos($importOutput, 'ERROR') !== false) {
                         $this->sendSSE('log', 'WARN al importar dump: ' . trim(substr($importOutput, 0, 500)), $st);
                     }
@@ -1795,8 +1867,12 @@ class MigrationController
 
                 // Extract
                 $this->sendSSE('log', "Descomprimiendo {$subName}...", $st);
-                shell_exec(sprintf('tar xzf %s -C %s 2>&1', escapeshellarg($subLocalBackup), escapeshellarg($subTargetDir)));
-                shell_exec(sprintf('chown -R %s:www-data %s 2>&1', escapeshellarg($account['username']), escapeshellarg($subTargetDir)));
+                // Auditoría 2026-11-30: extracción como el usuario (ver STEP 6).
+                $subExtract = \MuseDockPanel\Services\UserExecService::extractTar(
+                    (string)$account['username'], $subLocalBackup, $subTargetDir, rtrim((string)$account['home_dir'], '/'), true);
+                if (empty($subExtract['ok'])) {
+                    $this->sendSSE('log', "AVISO {$subName}: " . substr(trim((string)($subExtract['out'] ?? '')), 0, 300), $st);
+                }
                 @unlink($subLocalBackup);
                 $this->sendSSE('log', "Archivos de {$subName} extraidos.", $st);
 
@@ -1916,7 +1992,7 @@ class MigrationController
                                 if ($subIsPostgres) {
                                     shell_exec(sprintf('sudo -u postgres psql -d %s < %s 2>&1', escapeshellarg($subLocalDbName), escapeshellarg($subDumpFile)));
                                 } else {
-                                    shell_exec(sprintf('mysql %s < %s 2>&1', escapeshellarg($subLocalDbName), escapeshellarg($subDumpFile)));
+                                    shell_exec(sprintf('mysql --sandbox %s < %s 2>&1',escapeshellarg($subLocalDbName), escapeshellarg($subDumpFile)));
                                 }
                                 @unlink($subDumpFile);
 
@@ -2577,7 +2653,7 @@ class MigrationController
             file_put_contents($sqlTmp, $sqlSetup);
             shell_exec(sprintf('mysql < %s 2>&1', escapeshellarg($sqlTmp)));
             @unlink($sqlTmp);
-            shell_exec(sprintf('mysql %s < %s 2>&1', escapeshellarg($localDbName), escapeshellarg($dumpFile)));
+            shell_exec(sprintf('mysql --sandbox %s < %s 2>&1',escapeshellarg($localDbName), escapeshellarg($dumpFile)));
         }
 
         $dumpSize = round(filesize($dumpFile) / 1048576, 1);
@@ -2859,7 +2935,7 @@ class MigrationController
                                 file_put_contents($tmpSql, $setupSql);
                                 shell_exec("mysql < " . escapeshellarg($tmpSql) . " 2>&1");
                                 @unlink($tmpSql);
-                                shell_exec('mysql ' . escapeshellarg($localDbName) . ' < ' . escapeshellarg($dumpFile) . ' 2>&1');
+                                shell_exec('mysql --sandbox ' . escapeshellarg($localDbName) . ' < ' . escapeshellarg($dumpFile) . ' 2>&1');
                             }
 
                             $logs[] = "BD creada: {$localDbName} (user: {$localDbUser})";

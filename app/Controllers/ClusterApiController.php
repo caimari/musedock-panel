@@ -30,6 +30,69 @@ class ClusterApiController
         'token',
     ];
 
+    /**
+     * Auditoría 2026-11-30: acciones que solo manda el MASTER a sus nodos (instalan claves,
+     * escriben ficheros o configuración, rehacen bases o cambian el rol). Todos los slaves llaman
+     * al master con el mismo token (nodo 0) y ese token también lo tienen los peers federados:
+     * un nodo con rol master no las acepta. Excepción: un master apartado (fenced), que está
+     * siendo sustituido, las acepta del nuevo master si llega desde la IP de un nodo registrado
+     * (p. ej. install-ssh-key de adoptPeerAsFileSyncTarget tras la promoción).
+     * Lo que un slave manda legítimamente al master (heartbeat, set-alert-policy-master,
+     * notify-relay, push-failover-config, pull-failover-config, repl-create-user, export-*,
+     * filesync-snapshot, query-local-state, role-switch-request, mcp-call, probe-host, fence-self
+     * de la promoción…) no está en esta lista.
+     */
+    private const MASTER_TO_NODE_ACTIONS = [
+        'install-ssh-key', 'receive-files', 'sync-hosting', 'restore-db-dumps',
+        'set-outbound-relay', 'set-notify-config', 'set-alert-policy', 'set-standby',
+        // «demote» NO va aquí: en el failback lo recibe un nodo que es master (el promovido) y
+        // tiene su propio control más abajo (solo lo ordena el nuevo master, nodo registrado).
+        'sync-failover-config', 'config-mirror-set', 'role-switch-promote',
+        'export-cf-accounts', 'portal-sync-now', 'sensitive-files-set', 'caddy-install-dns-module',
+        'caddy_certs_import', 'carddav_apply_snapshot', 'carddav_setup_replica',
+        'mail_setup_replication', 'mail_setup_backup_replica', 'mail_finalize_backup_replica',
+        'mail_rotate_db_password', 'mail_setup_node', 'mail_generate_setup_token',
+        'mail_relay_standby_setup', 'mail_relay_standby_import',
+        'mail_create_domain', 'mail_delete_domain', 'mail_create_mailbox', 'mail_delete_mailbox',
+        'mail_upsert_alias', 'mail_delete_alias', 'mail_update_quota', 'mail_suspend_mailbox',
+        'mail_activate_mailbox', 'mail_update_autoresponder', 'mail_enable_sieve',
+        'mail_apply_policy', 'mail_set_rate',
+        // mail_relay_* (salvo el de reserva) quedan fuera: el relé puede ser un servidor aparte
+        // con su propio rol y no se ha podido comprobar en todos los montajes.
+    ];
+
+    /** Auditoría 2026-11-30: únicas acciones que llegan como multipart (traen un fichero). */
+    private const MULTIPART_ACTIONS = ['receive-files', 'receive-backup', 'receive-db-backup'];
+
+    /** Auditoría 2026-11-30: acciones JSON que pueden traer datos en bloque (hasta MAX_BULK_BODY). */
+    private const BULK_JSON_ACTIONS = [
+        'carddav_apply_snapshot', 'caddy_certs_import', 'sync-hosting',
+        'mail_relay_import_domain', 'mail_relay_import_user', 'mail_relay_standby_import',
+    ];
+    private const MAX_BODY = 1048576;        // 1 MB
+    private const MAX_BULK_BODY = 52428800;  // 50 MB
+
+    /** Auditoría 2026-11-30: ¿la IP es de un nodo registrado (por IP, metadatos o nombre resuelto)? */
+    private static function ipIsRegisteredNode(string $ip): bool
+    {
+        if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+        if (ClusterService::isKnownNodeIp($ip)) {
+            return true;
+        }
+        try {
+            foreach (ClusterService::getNodes() as $n) {
+                $h = (string)(parse_url((string)($n['api_url'] ?? ''), PHP_URL_HOST) ?: '');
+                if ($h !== '' && !filter_var($h, FILTER_VALIDATE_IP) && in_array($ip, @gethostbynamel($h) ?: [], true)) {
+                    return true;
+                }
+            }
+        } catch (\Throwable) {
+        }
+        return false;
+    }
+
     /** Nombre de copia seguro (una sola carpeta, sin "." ni ".."); '' si no vale. */
     private static function safeBackupName(mixed $name): string
     {
@@ -290,7 +353,9 @@ class ClusterApiController
         //   IPs PÚBLICAS de failover_servers. Los latidos suelen llegar por la VPN
         //   (10.10.70.x): no se sustituye una IP pública ya configurada (por el
         //   emparejamiento o a mano) por la privada del latido.
-        $callerIp = trim(explode(',', (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? $_SERVER['REMOTE_ADDR'] ?? ''))[0]);
+        // Auditoría 2026-11-30: IP real de la petición (ClientIp no se cree un X-Forwarded-For
+        // puesto por el cliente), no el primer valor de la cabecera, que es falsificable.
+        $callerIp = \MuseDockPanel\Security\ClientIp::resolve();
         if ($callerIp !== '' && $effectiveRole !== 'master') {
             $currentMasterIp = Settings::get('cluster_master_ip', '');
             $isPublic = static fn(string $ip) => filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
@@ -307,7 +372,9 @@ class ClusterApiController
         // Sync standby state from master — every heartbeat carries this flag
         $masterSaysStandby = ($_GET['standby'] ?? '0') === '1';
         $currentStandby = Settings::get('cluster_self_standby', '0') === '1';
-        if ($masterSaysStandby !== $currentStandby) {
+        // Auditoría 2026-11-30: el standby lo dicta el master a sus nodos; un master no se deja
+        // poner en standby por el latido de un slave (todos comparten el mismo token).
+        if ($effectiveRole !== 'master' && $masterSaysStandby !== $currentStandby) {
             Settings::set('cluster_self_standby', $masterSaysStandby ? '1' : '0');
             if ($masterSaysStandby) {
                 Settings::set('cluster_master_down_alerted', '');
@@ -381,16 +448,45 @@ class ClusterApiController
         $contentType = $_SERVER['CONTENT_TYPE'] ?? '';
         if (str_contains($contentType, 'multipart/form-data')) {
             $action = $_POST['action'] ?? '';
+            // Auditoría 2026-11-30: multipart solo para las acciones que traen un fichero (su
+            // tamaño lo limita post_max_size del panel; las copias legítimas pasan de 50 MB).
+            if (!is_string($action) || !in_array($action, self::MULTIPART_ACTIONS, true)) {
+                http_response_code(400);
+                echo json_encode(['ok' => false, 'error' => 'Esta acción no admite multipart']);
+                exit;
+            }
             $payload = $_POST;
         } else {
-            $input = json_decode(file_get_contents('php://input'), true);
-            if (!$input || !isset($input['action'])) {
+            // Auditoría 2026-11-30: cuerpo JSON acotado: 1 MB, o 50 MB para las acciones con datos en bloque.
+            $declared = (int)($_SERVER['CONTENT_LENGTH'] ?? 0);
+            if ($declared > self::MAX_BULK_BODY) {
+                http_response_code(413);
+                echo json_encode(['ok' => false, 'error' => 'Cuerpo demasiado grande']);
+                exit;
+            }
+            $fh = fopen('php://input', 'rb');
+            $raw = $fh ? (string)stream_get_contents($fh, self::MAX_BULK_BODY + 1) : '';
+            if ($fh) {
+                fclose($fh);
+            }
+            if (strlen($raw) > self::MAX_BULK_BODY) {
+                http_response_code(413);
+                echo json_encode(['ok' => false, 'error' => 'Cuerpo demasiado grande']);
+                exit;
+            }
+            $input = json_decode($raw, true);
+            if (!is_array($input) || !isset($input['action']) || !is_string($input['action'])) {
                 http_response_code(400);
                 echo json_encode(['ok' => false, 'error' => 'Missing action parameter']);
                 exit;
             }
             $action = $input['action'];
-            $payload = $input['payload'] ?? [];
+            if (strlen($raw) > self::MAX_BODY && !in_array($action, self::BULK_JSON_ACTIONS, true)) {
+                http_response_code(413);
+                echo json_encode(['ok' => false, 'error' => 'Cuerpo demasiado grande para esta acción']);
+                exit;
+            }
+            $payload = is_array($input['payload'] ?? null) ? $input['payload'] : [];
         }
 
         $callerNodeId = (int)($_REQUEST['_api_node_id'] ?? 0);
@@ -415,6 +511,25 @@ class ClusterApiController
         // REGISTERED cluster node, and that these actions arrive from an
         // authenticated peer (the caller node id must resolve). We also refuse if
         // the caller isn't a known node.
+        // Auditoría 2026-11-30: un nodo con rol master no acepta las acciones que solo manda un
+        // master a sus nodos (ver MASTER_TO_NODE_ACTIONS), salvo si está apartado y la petición
+        // llega desde la IP de un nodo registrado (el nuevo master durante un relevo).
+        $clientIp = \MuseDockPanel\Security\ClientIp::resolve();
+        if (in_array($action, self::MASTER_TO_NODE_ACTIONS, true)) {
+            $localRole = Settings::get('cluster_role', '') ?: Env::get('PANEL_ROLE', 'standalone');
+            if ($localRole === 'master') {
+                $fenced = Settings::get('cluster_fenced', '0') === '1'
+                    || is_file(\MuseDockPanel\Services\FailoverSafetyService::FENCE_FLAG);
+                if (!$fenced || !self::ipIsRegisteredNode($clientIp)) {
+                    LogService::log('cluster.api.denied', $action,
+                        "Rechazada: este nodo es el master y «{$action}» solo la manda un master a sus nodos (desde {$clientIp}, nodo #{$callerNodeId})");
+                    http_response_code(403);
+                    echo json_encode(['ok' => false, 'error' => "Acción {$action} rechazada: este nodo es el master; solo la recibe un nodo de su cluster."]);
+                    return;
+                }
+            }
+        }
+
         if (in_array($action, ['promote', 'demote'], true)) {
             if ($callerNodeId <= 0 || !ClusterService::getNode($callerNodeId)) {
                 http_response_code(403);
@@ -426,6 +541,18 @@ class ClusterApiController
                 if (!ClusterService::isKnownNodeIp($newMasterIp)) {
                     http_response_code(400);
                     echo json_encode(['ok' => false, 'error' => 'demote rechazado: new_master_ip no corresponde a ningún nodo registrado del clúster.']);
+                    return;
+                }
+                // Auditoría 2026-11-30: quien ordena el demote debe ser el propio nuevo master
+                // (failback: el master original pide a los promovidos que vuelvan a ser copia):
+                // la IP de la petición o la del nodo autenticado tiene que ser new_master_ip.
+                $callerNode = ClusterService::getNode($callerNodeId);
+                $callerHost = (string)(parse_url((string)($callerNode['api_url'] ?? ''), PHP_URL_HOST) ?: '');
+                if ($clientIp !== $newMasterIp && $callerHost !== $newMasterIp) {
+                    LogService::log('cluster.api.denied', 'demote',
+                        "demote rechazado: lo pide {$clientIp} (nodo #{$callerNodeId}) pero new_master_ip es {$newMasterIp}");
+                    http_response_code(403);
+                    echo json_encode(['ok' => false, 'error' => 'demote rechazado: solo lo puede pedir el nodo que pasa a ser el master.']);
                     return;
                 }
             }
@@ -643,7 +770,21 @@ class ClusterApiController
                     if ($nid < 1) {
                         return ['ok' => false, 'error' => 'quien pide no es un nodo registrado en este master'];
                     }
-                    return ['ok' => true, 'result' => \MuseDockPanel\Services\RoleSwitchService::start($nid, 'petición del nodo')];
+                    // Auditoría 2026-11-30: cambiar de mando es crítico; se avisa siempre a los
+                    // administradores (un nodo comprometido podría pedirlo con su token).
+                    $node = ClusterService::getNode($nid);
+                    $nodeName = (string)($node['name'] ?? "#{$nid}");
+                    $res = \MuseDockPanel\Services\RoleSwitchService::start($nid, 'petición del nodo');
+                    try {
+                        \MuseDockPanel\Services\NotificationService::send(
+                            'Cambio de mando pedido por ' . $nodeName,
+                            "El nodo {$nodeName} (desde " . \MuseDockPanel\Security\ClientIp::resolve() . ") ha pedido que se le pase el mando del cluster. "
+                            . (!empty($res['ok']) ? 'Las comprobaciones previas pasaron y el cambio está en marcha.' : 'No se ha iniciado: ' . ($res['error'] ?? 'comprobaciones previas fallidas') . '.')
+                            . ' Si no lo ha pedido un administrador, revisa ese nodo.'
+                        );
+                    } catch (\Throwable) {
+                    }
+                    return ['ok' => true, 'result' => $res];
                 })(),
                 // Configuración de copia de ficheros de este nodo (sin secretos), para que
                 // el nodo que se promueve la adopte (ClusterService::adoptPeerAsFileSyncTarget).

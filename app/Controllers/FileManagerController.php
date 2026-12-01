@@ -8,6 +8,7 @@ use MuseDockPanel\Router;
 use MuseDockPanel\View;
 use MuseDockPanel\Services\FileAuditService;
 use MuseDockPanel\Services\LogService;
+use MuseDockPanel\Services\UserExecService;
 
 class FileManagerController
 {
@@ -348,39 +349,33 @@ class FileManagerController
             return;
         }
 
-        $tmpDest = $account['home_dir'] . '/' . $targetPath;
-        $tmpDir = dirname($tmpDest);
         $tmpFile = $_FILES['file']['tmp_name'];
-        $user = escapeshellarg($account['username']);
-        $escapedDest = escapeshellarg($tmpDest);
-        $escapedDir = escapeshellarg($tmpDir);
 
         // Nombre vacio o solo puntos ("..") no es un fichero valido
-        if (trim($fileName, '.') === '') {
+        if (trim($fileName, '.') === '' || strlen($fileName) > 255 || !is_uploaded_file($tmpFile)) {
             Flash::set('error', 'Nombre de archivo no valido.');
             Router::redirect('/accounts/' . $account['id'] . '/files?path=' . urlencode($uploadPath));
             return;
         }
 
-        shell_exec("sudo -u {$user} mkdir -p {$escapedDir} 2>/dev/null");
-
-        // El panel copia como root: un enlace simbolico dentro del hosting no debe
-        // permitir escribir fuera de su directorio. Se resuelve el destino real.
-        $realDir = realpath($tmpDir);
-        $realBase = realpath($account['home_dir']);
-        if (!$realDir || !$realBase
-            || ($realDir !== $realBase && !str_starts_with($realDir, rtrim($realBase, '/') . '/'))
-            || is_link($tmpDest)) {
-            Flash::set('error', 'Ruta de destino no permitida.');
+        // Auditoría 2026-11-30: antes realpath/is_link y luego cp/chown/chmod como root (TOCTOU:
+        // cambiar un enlace entre la comprobación y la copia permitía escribir en cualquier sitio).
+        // Ahora la carpeta se crea con musedock-fileop y la copia la hace EL USUARIO del hosting,
+        // sin seguir enlaces (O_NOFOLLOW) y comprobando la carpeta ya abierta (como el portal).
+        $this->fileop('mkdir', $account, $uploadPath);
+        $result = UserExecService::uploadFile(
+            (string)$account['username'],
+            (string)$account['home_dir'],
+            rtrim((string)$account['home_dir'], '/') . $uploadPath,
+            $fileName,
+            $tmpFile,
+            0644
+        );
+        if (empty($result['ok'])) {
+            Flash::set('error', 'No se pudo subir el archivo: ' . ($result['error'] ?? 'error'));
             Router::redirect('/accounts/' . $account['id'] . '/files?path=' . urlencode($uploadPath));
             return;
         }
-        $tmpDest = $realDir . '/' . $fileName;
-        $escapedDest = escapeshellarg($tmpDest);
-
-        shell_exec("cp --no-dereference " . escapeshellarg($tmpFile) . " {$escapedDest} 2>/dev/null");
-        shell_exec("chown -h {$user}:www-data {$escapedDest} 2>/dev/null");
-        shell_exec("chmod 644 {$escapedDest} 2>/dev/null");
 
         FileAuditService::log($account, 'upload', $targetPath, [
             'size' => $_FILES['file']['size'],
@@ -402,31 +397,38 @@ class FileManagerController
         if (!$account) return;
 
         $path = $this->sanitizePath($_GET['path'] ?? '');
-        $fullPath = $account['home_dir'] . '/' . $path;
+        $fullPath = rtrim((string)$account['home_dir'], '/') . $path;
 
-        $resolved = realpath($fullPath);
-        $resolvedBase = realpath($account['home_dir']);
-        if (!$resolved || !$resolvedBase
-            || ($resolved !== $resolvedBase && !str_starts_with($resolved, rtrim($resolvedBase, '/') . '/'))) {
-            http_response_code(403);
-            echo 'Access denied';
-            return;
-        }
-
-        if (!is_file($resolved)) {
+        // Auditoría 2026-11-30: antes realpath y readfile como root (un cambio de enlace entre
+        // la comprobación y la lectura servía cualquier fichero del servidor). Ahora se resuelve
+        // y se lee COMO EL USUARIO del hosting; lo que él no pueda leer no se descarga.
+        $open = UserExecService::openRead((string)$account['username'], (string)$account['home_dir'], $fullPath);
+        if ($open === null) {
             http_response_code(404);
-            echo 'File not found';
+            echo 'File not found or access denied';
             return;
         }
+        [$proc, $pipe, $size] = $open;
 
         FileAuditService::log($account, 'download', $path, [
-            'size' => filesize($resolved),
+            'size' => $size,
         ]);
 
+        $name = preg_replace('/[^\w.\-]/', '_', basename($path)) ?: 'archivo';
         header('Content-Type: application/octet-stream');
-        header('Content-Disposition: attachment; filename="' . basename($resolved) . '"');
-        header('Content-Length: ' . filesize($resolved));
-        readfile($resolved);
+        header('Content-Disposition: attachment; filename="' . $name . '"');
+        header('X-Content-Type-Options: nosniff');
+        while (!feof($pipe)) {
+            $chunk = fread($pipe, 1048576);
+            if ($chunk === false || $chunk === '') {
+                if (feof($pipe)) break;
+                continue;
+            }
+            echo $chunk;
+            flush();
+        }
+        fclose($pipe);
+        proc_close($proc);
         exit;
     }
 
@@ -619,12 +621,12 @@ class FileManagerController
             'path' => ltrim($path, '/'),
         ], $extra);
 
-        $json = json_encode($input);
-        $escaped = escapeshellarg($json);
-        $output = shell_exec("echo {$escaped} | " . self::FILEOP_BIN . " 2>&1");
+        // Auditoría 2026-11-30: JSON por stdin con proc_open (antes `echo '<json>' |` por shell).
+        $r = UserExecService::run([self::FILEOP_BIN], (string)json_encode($input));
+        $output = $r['out'];
 
-        $result = json_decode($output ?? '', true);
-        return is_array($result) ? $result : ['ok' => false, 'error' => 'fileop failed: ' . substr($output ?? '', 0, 200)];
+        $result = json_decode($output, true);
+        return is_array($result) ? $result : ['ok' => false, 'error' => 'fileop failed: ' . substr($output, 0, 200)];
     }
 
     /**

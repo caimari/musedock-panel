@@ -405,7 +405,7 @@ use MuseDockPanel\Services\CloudflareService;
                     document.getElementById('cfDnsLoading').style.display = 'none';
                     if (!data.ok) {
                         document.getElementById('cfDnsLoading').style.display = '';
-                        document.getElementById('cfDnsLoading').innerHTML = `<span class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>${data.error}</span>`;
+                        document.getElementById('cfDnsLoading').innerHTML = `<span class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>${window.panelEsc(data.error)}</span>`;
                         return;
                     }
 
@@ -419,22 +419,26 @@ use MuseDockPanel\Services\CloudflareService;
                     if (!relevant.length) {
                         tbody.innerHTML = '<tr><td colspan="5" class="text-center text-muted py-2">No DNS records for this domain</td></tr>';
                     } else {
+                        // Auditoría 2026-11-30: datos de Cloudflare escapados (panelEsc) y onclick con
+                        // data-* en vez de interpolar en el JS. shortName se calcula antes de usarlo
+                        // (antes se leía antes de declararse y la tabla fallaba).
+                        const esc = window.panelEsc;
                         tbody.innerHTML = relevant.map(r => {
                             const isProxyable = ['A', 'AAAA', 'CNAME'].includes(r.type);
-                            const escapedName = shortName.replace(/'/g, "\\'");
+                            const shortName = r.name.replace('.' + zoneName, '').replace(zoneName, '@');
+                            const dataAttrs = `data-id="${esc(r.id)}" data-zone="${esc(zoneId)}" data-name="${esc(shortName)}" data-type="${esc(r.type)}"`;
                             const proxyIcon = !isProxyable ? '<span class="text-muted">—</span>' :
                                 (r.proxied
-                                    ? `<i class="bi bi-cloud-fill" style="color:#f97316;cursor:pointer;" title="Proxied (click to toggle)" onclick="cfToggleProxy('${r.id}', false, ${accIdx}, '${zoneId}', '${escapedName}', '${r.type}')"></i>`
-                                    : `<i class="bi bi-cloud" style="color:#94a3b8;cursor:pointer;" title="DNS Only (click to toggle)" onclick="cfToggleProxy('${r.id}', true, ${accIdx}, '${zoneId}', '${escapedName}', '${r.type}')"></i>`);
-                            const shortName = r.name.replace('.' + zoneName, '').replace(zoneName, '@');
+                                    ? `<i class="bi bi-cloud-fill" style="color:#f97316;cursor:pointer;" title="Proxied (click to toggle)" ${dataAttrs} onclick="cfToggleProxy(this.dataset.id, false, ${Number(accIdx)}, this.dataset.zone, this.dataset.name, this.dataset.type)"></i>`
+                                    : `<i class="bi bi-cloud" style="color:#94a3b8;cursor:pointer;" title="DNS Only (click to toggle)" ${dataAttrs} onclick="cfToggleProxy(this.dataset.id, true, ${Number(accIdx)}, this.dataset.zone, this.dataset.name, this.dataset.type)"></i>`);
                             const ttl = r.ttl === 1 ? 'Auto' : (r.ttl >= 3600 ? (r.ttl/3600)+'h' : (r.ttl >= 60 ? (r.ttl/60)+'m' : r.ttl+'s'));
                             const shortContent = r.content.length > 40 ? r.content.substring(0, 37) + '...' : r.content;
                             const badge = {'A':'bg-info','AAAA':'bg-info','CNAME':'bg-warning text-dark','MX':'bg-success','TXT':'bg-secondary'}[r.type] || 'bg-secondary';
                             return `<tr>
-                                <td class="ps-3"><span class="badge ${badge}" style="font-size:0.65rem;">${r.type}</span></td>
-                                <td><code style="font-size:0.75rem;">${shortName}</code></td>
-                                <td><small class="text-muted" title="${r.content}">${shortContent}</small></td>
-                                <td><small class="text-muted">${ttl}</small></td>
+                                <td class="ps-3"><span class="badge ${badge}" style="font-size:0.65rem;">${esc(r.type)}</span></td>
+                                <td><code style="font-size:0.75rem;">${esc(shortName)}</code></td>
+                                <td><small class="text-muted" title="${esc(r.content)}">${esc(shortContent)}</small></td>
+                                <td><small class="text-muted">${esc(ttl)}</small></td>
                                 <td class="text-center">${proxyIcon}</td>
                             </tr>`;
                         }).join('');
@@ -442,7 +446,7 @@ use MuseDockPanel\Services\CloudflareService;
                     document.getElementById('cfDnsTable').style.display = '';
                 })
                 .catch(err => {
-                    document.getElementById('cfDnsLoading').innerHTML = `<span class="text-danger">Error: ${err.message}</span>`;
+                    document.getElementById('cfDnsLoading').innerHTML = `<span class="text-danger">Error: ${window.panelEsc(err.message)}</span>`;
                 });
         });
 
@@ -459,7 +463,7 @@ use MuseDockPanel\Services\CloudflareService;
                 title: `${action.charAt(0).toUpperCase() + action.slice(1)} proxy?`,
                 html: `<div class="text-start">
                     <div class="text-center mb-3">${icon} <i class="bi bi-arrow-right mx-2 text-muted"></i> ${proxied ? '<i class="bi bi-cloud-fill" style="color:#f97316;font-size:1.5rem;"></i>' : '<i class="bi bi-cloud" style="color:#94a3b8;font-size:1.5rem;"></i>'}</div>
-                    <p><strong>${recordType}</strong> <code>${recordName || ''}</code></p>
+                    <p><strong>${window.panelEsc(recordType)}</strong> <code>${window.panelEsc(recordName || '')}</code></p>
                     <p class="small text-muted mb-0">${desc}</p>
                 </div>`,
                 icon: 'question',
@@ -1030,7 +1034,7 @@ use MuseDockPanel\Services\CloudflareService;
 
         <script>
         function showDbDetail(dbId, db) {
-            document.getElementById('dbDetailTitle').innerHTML = '<i class="bi bi-database me-1"></i>' + db.db_name;
+            document.getElementById('dbDetailTitle').innerHTML = '<i class="bi bi-database me-1"></i>' + window.panelEsc(db.db_name);
             document.getElementById('dbInfoName').textContent = db.db_name;
             document.getElementById('dbInfoUser').textContent = db.db_user;
             var isPg = (db.db_type || 'mysql') === 'pgsql';
@@ -1368,8 +1372,8 @@ use MuseDockPanel\Services\CloudflareService;
                     if (data.data) {
                         msg += '<br><small class="text-muted">';
                         if (data.data.bytes_transferred) msg += (data.data.bytes_transferred / 1048576).toFixed(1) + ' MB transferidos | ';
-                        if (data.data.rsync_duration) msg += data.data.rsync_duration + 's | ';
-                        if (data.data.databases_synced !== undefined) msg += data.data.databases_synced + ' BDs sincronizadas';
+                        if (data.data.rsync_duration) msg += window.panelEsc(data.data.rsync_duration) + 's | ';
+                        if (data.data.databases_synced !== undefined) msg += window.panelEsc(data.data.databases_synced) + ' BDs sincronizadas';
                         msg += '</small>';
                     }
                     document.getElementById('cloneActionResult').innerHTML = msg;
@@ -1379,7 +1383,7 @@ use MuseDockPanel\Services\CloudflareService;
                         setTimeout(() => location.reload(), 2000);
                     }
                 } else {
-                    document.getElementById('cloneActionResult').innerHTML = '<span class="text-danger"><i class="bi bi-x-circle me-1"></i>' + (data.error || 'Error') + '</span>';
+                    document.getElementById('cloneActionResult').innerHTML = '<span class="text-danger"><i class="bi bi-x-circle me-1"></i>' + window.panelEsc(data.error || 'Error') + '</span>';
                 }
             })
             .catch(() => {
@@ -1430,7 +1434,7 @@ function confirmDeleteAlias(accountId, aliasId, domain, type) {
 
     S.fire({
         title: 'Eliminar ' + label,
-        html: '<p>Eliminar ' + label + ' <strong>' + domain + '</strong>?</p>' +
+        html: '<p>Eliminar ' + label + ' <strong>' + window.panelEsc(domain) + '</strong>?</p>' +
               '<p class="small text-muted">Se eliminará la ruta de Caddy y el registro DNS deberá gestionarse manualmente.</p>' +
               '<div class="mb-2"><label class="form-label small">Contraseña de administrador</label>' +
               '<input type="password" id="alias-delete-pw" class="form-control" placeholder="Confirmar con tu contraseña" style="background:#2a2a3e;color:#fff;border-color:#444;"></div>',
@@ -1470,7 +1474,7 @@ function confirmAdoptSubdomain(parentId, childId, childDomain, parentDomain) {
 
     S.fire({
         title: 'Adoptar como subdominio',
-        html: '<p>Convertir la cuenta independiente <strong>' + childDomain + '</strong> en subdominio de <strong>' + parentDomain + '</strong>?</p>' +
+        html: '<p>Convertir la cuenta independiente <strong>' + window.panelEsc(childDomain) + '</strong> en subdominio de <strong>' + window.panelEsc(parentDomain) + '</strong>?</p>' +
               '<div class="text-start small" style="color:#94a3b8;">' +
               '<p class="mb-1"><strong>Esto hara:</strong></p>' +
               '<ul style="padding-left:1.2rem;">' +
@@ -1524,8 +1528,8 @@ function confirmToggleSubdomain(accountId, subId, subdomain, action) {
     S.fire({
         title: isSuspend ? 'Suspender subdominio' : 'Activar subdominio',
         html: isSuspend
-            ? '<p>Suspender <strong>' + subdomain + '</strong>?</p><p class="small text-muted">Se reemplazará la ruta Caddy con una página de mantenimiento. Los archivos no se eliminan.</p>'
-            : '<p>Activar <strong>' + subdomain + '</strong>?</p><p class="small text-muted">Se restaurará la ruta Caddy y el subdominio volverá a estar en línea.</p>',
+            ? '<p>Suspender <strong>' + window.panelEsc(subdomain) + '</strong>?</p><p class="small text-muted">Se reemplazará la ruta Caddy con una página de mantenimiento. Los archivos no se eliminan.</p>'
+            : '<p>Activar <strong>' + window.panelEsc(subdomain) + '</strong>?</p><p class="small text-muted">Se restaurará la ruta Caddy y el subdominio volverá a estar en línea.</p>',
         icon: isSuspend ? 'warning' : 'question',
         showCancelButton: true,
         confirmButtonText: isSuspend ? '<i class="bi bi-pause-circle me-1"></i>Suspender' : '<i class="bi bi-play-circle me-1"></i>Activar',
@@ -1553,7 +1557,7 @@ function confirmDeleteSubdomain(accountId, subId, subdomain) {
 
     S.fire({
         title: 'Eliminar subdominio',
-        html: '<p>Eliminar subdominio <strong>' + subdomain + '</strong>?</p>' +
+        html: '<p>Eliminar subdominio <strong>' + window.panelEsc(subdomain) + '</strong>?</p>' +
               '<p class="small text-muted">Se eliminará la ruta Caddy. Los archivos se pueden conservar o eliminar.</p>' +
               '<div class="form-check mb-2"><input type="checkbox" class="form-check-input" id="sub-delete-files"><label class="form-check-label small" for="sub-delete-files">Eliminar también los archivos del subdominio</label></div>' +
               '<div class="mb-2"><label class="form-label small">Contraseña de administrador</label>' +
@@ -1600,7 +1604,7 @@ function confirmPromoteSubdomain(accountId, subId, subdomain) {
 
     S.fire({
         title: 'Promover a cuenta independiente',
-        html: '<p>Convertir <strong>' + subdomain + '</strong> en una cuenta de hosting independiente?</p>' +
+        html: '<p>Convertir <strong>' + window.panelEsc(subdomain) + '</strong> en una cuenta de hosting independiente?</p>' +
               '<div class="text-start small" style="color:#94a3b8;">' +
               '<p class="mb-1"><strong>Esto hara:</strong></p>' +
               '<ul style="padding-left:1.2rem;">' +
@@ -1695,7 +1699,7 @@ function confirmDeleteAccount() {
         '<input type="password" id="swal-delete-pw" class="form-control" placeholder="Confirmar con tu contrasena" style="background:#2a2a3e;color:#fff;border-color:#444;"></div>';
 
     S.fire({
-        title: 'Eliminar ' + domain + '?',
+        title: 'Eliminar ' + window.panelEsc(domain) + '?',
         html: '<p style="color:#ef4444;font-weight:600;">Esta accion es PERMANENTE y no se puede deshacer.</p>' +
               '<p style="color:#94a3b8;font-size:0.9rem;">Se eliminara: usuario del sistema, PHP-FPM pool, ruta Caddy, aliases y redirecciones.</p>' +
               optionsHtml,

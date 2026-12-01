@@ -171,7 +171,7 @@ class AuthController
 
         $secret = \MuseDockPanel\Services\ReplicationService::decryptPassword($secret);
         $code = trim((string)($_POST['mfa_code'] ?? ''));
-        if (!MfaService::verifyCode($secret, $code, 1)) {
+        if (!MfaService::verifyCodeOnce((int)$user['id'], $secret, $code, 1)) {
             // Máximo 5 códigos erróneos por inicio de sesión: después hay que volver a poner la contraseña.
             $_SESSION['mfa_pending']['fails'] = (int)($pending['fails'] ?? 0) + 1;
             if ($_SESSION['mfa_pending']['fails'] >= 5) {
@@ -230,8 +230,21 @@ class AuthController
         @file_put_contents('/var/log/musedock-panel-auth.log', $line, FILE_APPEND | LOCK_EX);
     }
 
+    /**
+     * Auditoría 2026-11-30: cerrar sesión solo por POST con token CSRF (un <img src="/logout">
+     * en otra web ya no saca al admin). GET /logout no cierra nada: vuelve al panel.
+     */
     public function logout(): void
     {
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+            Router::redirect(Auth::check() ? '/' : '/login');
+            return;
+        }
+        if (!View::verifyCsrf()) {
+            Flash::set('error', 'Token CSRF invalido. Usa el boton de cerrar sesion del panel.');
+            Router::redirect(Auth::check() ? '/' : '/login');
+            return;
+        }
         Auth::logout();
         Router::redirect('/login');
     }

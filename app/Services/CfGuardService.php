@@ -27,7 +27,8 @@ class CfGuardService
     public const MODES = ['off', 'simulate', 'auto'];
     private const PROBE_STALE = 300;
     private const FAIL_WINDOW = 600;
-    private const FAILS_TO_BLOCK = 2;
+    /** Fallos seguidos en una misma línea para dar una IP por bloqueada (≈ 1 por minuto): con 2, una línea inestable quitaba y ponía proxys sin parar */
+    private const FAILS_TO_BLOCK = 5;
     private const ORIGIN_FRESH = 420;
     private const INVENTORY_EVERY = 1800;
     /** Ruta con la que se comprueba si un nombre redirige a otro conservando la ruta (mismo sitio) */
@@ -678,9 +679,10 @@ class CfGuardService
 
     // ------------------------------------------------------------------ estado
 
-    public static function livePaths(): array
+    /** Caminos (sonda/operadora) con control bueno en los últimos $secs segundos; por defecto, los que están vivos ahora. */
+    public static function livePaths(int $secs = self::PROBE_STALE): array
     {
-        $rows = Database::fetchAll("SELECT probe, path, MAX(created_at) AS last FROM cf_guard_observations WHERE target = 'control' AND ok = 1 AND created_at >= :s GROUP BY probe, path ORDER BY probe, path", ['s' => self::now(-self::PROBE_STALE)]);
+        $rows = Database::fetchAll("SELECT probe, path, MAX(created_at) AS last FROM cf_guard_observations WHERE target = 'control' AND ok = 1 AND created_at >= :s GROUP BY probe, path ORDER BY probe, path", ['s' => self::now(-$secs)]);
         $out = [];
         foreach ($rows as $r) {
             $ip = Database::fetchOne("SELECT public_ip FROM cf_guard_observations WHERE probe = :p AND path = :pa AND target = 'control' ORDER BY id DESC LIMIT 1", ['p' => $r['probe'], 'pa' => $r['path']]);
@@ -731,39 +733,60 @@ class CfGuardService
             }
         }
         $restoreSecs = self::restoreMinutes() * 60;
+        // Una línea que ha informado dentro del plazo de estabilidad sigue contando aunque ahora calle
+        $seenPaths = self::livePaths($restoreSecs);
         $out = [];
         foreach (array_keys($ips) as $ip) {
             $recent = self::observations('cf:' . $ip, self::now(-self::FAIL_WINDOW));
             $long = self::observations('cf:' . $ip, self::now(-$restoreSecs));
-            $paths = [];
-            $blocked = false;
-            $allClear = (bool) $live;
-            $hadFail = false;
-            foreach ($long as $obsList) {
-                if (array_filter($obsList, fn ($o) => (int) $o['ok'] === 0)) {
-                    $hadFail = true;
-                }
-            }
-            foreach ($live as $key => $_) {
-                $obs = $recent[$key] ?? [];
-                $paths[$key] = $obs ? (int) $obs[0]['ok'] === 1 : null;
-                $lastN = array_slice($obs, 0, self::FAILS_TO_BLOCK);
-                if (count($lastN) >= self::FAILS_TO_BLOCK && !array_filter($lastN, fn ($o) => (int) $o['ok'] === 1)) {
-                    $blocked = true;
-                }
-                $window = $long[$key] ?? [];
-                $oldest = $window ? end($window)['created_at'] : null;
-                $covered = $oldest !== null && strtotime($oldest . ' UTC') <= time() - $restoreSecs + 180;
-                if (!$window || array_filter($window, fn ($o) => (int) $o['ok'] === 0) || !$covered) {
-                    $allClear = false;
-                }
-            }
-            $state = !$live ? 'unknown' : ($blocked ? 'blocked' : ($allClear ? 'clear' : 'recovering'));
-            $out[$ip] = ['state' => $state, 'paths' => $paths, 'had_fail' => $hadFail];
+            $out[$ip] = self::classifyIp(array_keys($live), array_keys($seenPaths), $recent, $long, time(), $restoreSecs);
         }
         ksort($out);
 
         return $out;
+    }
+
+    /**
+     * Estado de una IP a partir de sus mediciones. Pura.
+     *  - blocked: en una línea viva, las últimas FAILS_TO_BLOCK mediciones son fallos.
+     *  - clear (permite volver a poner el proxy): TODAS las líneas vistas en el plazo de estabilidad están vivas ahora
+     *    y llevan el plazo entero sin un fallo. Si una calló hace poco no se sabe cómo está: no se da por limpia
+     *    (antes se la olvidaba a los 5 min, con sus fallos, y se reponía el proxy mirando solo las demás).
+     *    Una línea que lleva callada más que el plazo deja de contar.
+     * @param string[] $live caminos vivos ahora
+     * @param string[] $seen caminos vivos en algún momento del plazo de estabilidad
+     * @param array<string, array<int, array{ok:mixed, created_at:string}>> $recent mediciones de la ventana de fallo, por camino, la más nueva primero
+     * @param array<string, array<int, array{ok:mixed, created_at:string}>> $long mediciones del plazo de estabilidad, igual
+     * @return array{state:string, paths:array<string, ?bool>, had_fail:bool}
+     */
+    public static function classifyIp(array $live, array $seen, array $recent, array $long, int $now, int $restoreSecs): array
+    {
+        $paths = [];
+        $blocked = false;
+        $allClear = (bool) $live && !array_diff($seen, $live);
+        $hadFail = false;
+        foreach ($long as $obsList) {
+            if (array_filter($obsList, fn ($o) => (int) $o['ok'] === 0)) {
+                $hadFail = true;
+            }
+        }
+        foreach ($live as $key) {
+            $obs = $recent[$key] ?? [];
+            $paths[$key] = $obs ? (int) $obs[0]['ok'] === 1 : null;
+            $lastN = array_slice($obs, 0, self::FAILS_TO_BLOCK);
+            if (count($lastN) >= self::FAILS_TO_BLOCK && !array_filter($lastN, fn ($o) => (int) $o['ok'] === 1)) {
+                $blocked = true;
+            }
+            $window = $long[$key] ?? [];
+            $oldest = $window ? end($window)['created_at'] : null;
+            $covered = $oldest !== null && strtotime($oldest . ' UTC') <= $now - $restoreSecs + 180;
+            if (!$window || array_filter($window, fn ($o) => (int) $o['ok'] === 0) || !$covered) {
+                $allClear = false;
+            }
+        }
+        $state = !$live ? 'unknown' : ($blocked ? 'blocked' : ($allClear ? 'clear' : 'recovering'));
+
+        return ['state' => $state, 'paths' => $paths, 'had_fail' => $hadFail];
     }
 
     private static function originOk(string $recordId): ?bool
@@ -823,15 +846,13 @@ class CfGuardService
                 $open[$ip] = $since;
                 $changed = true;
                 $msg = "IP {$ip} bloqueada desde " . ($info['atLeast'] ? 'al menos ' : '') . 'las ' . self::fmt($since) . '.';
-                self::event('warn', $msg);
-                $report['notes'][] = $msg;
+                self::event('warn', $msg); // solo al historial: el correo lo da el cambio de proxy, no cada IP que parpadea
             } elseif (isset($open[$ip]) && in_array($s['state'], ['clear', 'recovering'], true) && $s['paths'] && !in_array(false, $s['paths'], true) && !in_array(null, $s['paths'], true)) {
                 $end = Database::fetchOne('SELECT MIN(created_at) AS t FROM cf_guard_observations WHERE target = :t AND ok = 1 AND created_at > :s', ['t' => 'cf:' . $ip, 's' => $open[$ip]])['t'] ?? self::now();
                 $mins = (int) round((strtotime($end . ' UTC') - strtotime($open[$ip] . ' UTC')) / 60);
                 $dur = $mins >= 60 ? intdiv($mins, 60) . ' h ' . ($mins % 60) . ' min' : $mins . ' min';
                 $msg = "IP {$ip} vuelve a responder a las " . self::fmt($end) . '. Bloqueada desde las ' . self::fmt($open[$ip]) . " ({$dur}).";
-                self::event('info', $msg);
-                $report['notes'][] = $msg;
+                self::event('info', $msg); // solo al historial (ver arriba)
                 unset($open[$ip]);
                 $changed = true;
             }

@@ -657,27 +657,35 @@ class FederationMigrationService
             $dbUser = $db['db_user'];
             $dbType = $db['db_type'] ?? 'pgsql';
 
+            // Auditoría 2026-11-30: antes iban escapeshellarg dentro de "..." (el shell local
+            // expandía $() y comillas). Nombres validados y la orden remota se escapa UNA vez entera.
+            if (!DatabaseService::isSafeName((string)$dbName, 64) || !DatabaseService::isSafeName((string)$dbUser, 63)) {
+                $errors[] = "{$dbName}: nombre de base o usuario no válido";
+                self::log($migrationId, self::STEP_SYNC_DB, 'error', "Database sync skipped (invalid name): {$dbName}");
+                continue;
+            }
+
             if ($dbType === 'pgsql') {
                 // PostgreSQL: pg_dump | ssh dest psql
+                $remote = 'psql -X -U ' . escapeshellarg($dbUser) . ' ' . escapeshellarg($dbName);
                 $cmd = sprintf(
-                    'pg_dump -U %s %s | ssh %s %s "psql -U %s %s" 2>&1',
+                    'pg_dump -U %s %s | ssh %s %s %s 2>&1',
                     escapeshellarg($dbUser),
                     escapeshellarg($dbName),
                     $sshOpts,
                     escapeshellarg($sshTarget),
-                    escapeshellarg($dbUser),
-                    escapeshellarg($dbName)
+                    escapeshellarg($remote)
                 );
             } else {
-                // MySQL: mysqldump | ssh dest mysql
+                // MySQL: mysqldump | ssh dest mysql (en sandbox si el remoto lo admite)
+                $remote = DatabaseService::remoteMysqlImportCmd($dbUser, $dbName);
                 $cmd = sprintf(
-                    'mysqldump -u %s %s | ssh %s %s "mysql -u %s %s" 2>&1',
+                    'mysqldump -u %s %s | ssh %s %s %s 2>&1',
                     escapeshellarg($dbUser),
                     escapeshellarg($dbName),
                     $sshOpts,
                     escapeshellarg($sshTarget),
-                    escapeshellarg($dbUser),
-                    escapeshellarg($dbName)
+                    escapeshellarg($remote)
                 );
             }
 
@@ -693,12 +701,15 @@ class FederationMigrationService
                 $synced++;
                 // Fix ownership: REASSIGN all objects to the app user (pg_dump may set postgres as owner)
                 if ($dbType === 'pgsql') {
-                    $safeUser = str_replace('"', '""', $dbUser);
+                    $u = DatabaseService::pgIdent($dbUser);
+                    $fixSql = "REASSIGN OWNED BY postgres TO {$u}; GRANT ALL ON SCHEMA public TO {$u}; "
+                        . "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO {$u}; GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO {$u}; "
+                        . "GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO {$u}; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO {$u}; "
+                        . "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO {$u};";
+                    $remoteFix = 'sudo -u postgres psql -X -d ' . escapeshellarg($dbName) . ' -c ' . escapeshellarg($fixSql);
                     $fixOwnerCmd = sprintf(
-                        'ssh %s %s "sudo -u postgres psql -d %s -c %s" 2>&1',
-                        $sshOpts, escapeshellarg($sshTarget),
-                        escapeshellarg($dbName),
-                        escapeshellarg("REASSIGN OWNED BY postgres TO \\\"{$safeUser}\\\"; GRANT ALL ON SCHEMA public TO \\\"{$safeUser}\\\"; GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO \\\"{$safeUser}\\\"; GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO \\\"{$safeUser}\\\"; GRANT ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public TO \\\"{$safeUser}\\\"; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO \\\"{$safeUser}\\\"; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO \\\"{$safeUser}\\\";")
+                        'ssh %s %s %s 2>&1',
+                        $sshOpts, escapeshellarg($sshTarget), escapeshellarg($remoteFix)
                     );
                     exec($fixOwnerCmd, $ownerOut, $ownerRc);
                     if ($ownerRc !== 0) {

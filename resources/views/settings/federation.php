@@ -149,7 +149,7 @@
                     </thead>
                     <tbody>
                     <?php foreach ($peers as $peer): ?>
-                        <tr id="peer-row-<?= $peer['id'] ?>">
+                        <tr id="peer-row-<?= (int)$peer['id'] ?>">
                             <td><strong><?= View::e($peer['name']) ?></strong></td>
                             <td><code class="small"><?= View::e($peer['api_url']) ?></code></td>
                             <td>
@@ -184,10 +184,10 @@
                                         <button class="btn btn-outline-success btn-sm" title="Aprobar peer"><i class="bi bi-check-lg me-1"></i>Aprobar</button>
                                     </form>
                                 <?php else: ?>
-                                    <button class="btn btn-outline-info btn-sm" onclick="testPeer(<?= $peer['id'] ?>)" title="Test conexion">
+                                    <button class="btn btn-outline-info btn-sm" onclick="testPeer(<?= (int)$peer['id'] ?>)" title="Test conexion">
                                         <i class="bi bi-lightning"></i>
                                     </button>
-                                    <button class="btn btn-outline-warning btn-sm" onclick="exchangeKeys(<?= $peer['id'] ?>)" title="Intercambiar SSH keys">
+                                    <button class="btn btn-outline-warning btn-sm" onclick="exchangeKeys(<?= (int)$peer['id'] ?>)" title="Intercambiar SSH keys">
                                         <i class="bi bi-key"></i>
                                     </button>
                                 <?php endif; ?>
@@ -395,8 +395,9 @@ function connectWithCode() {
     .then(data => {
         btn.disabled = false;
         btn.innerHTML = '<i class="bi bi-link-45deg me-1"></i>Conectar';
+        // Auditoría 2026-11-30: peer_name y error vienen del panel remoto; se escapan con panelEsc.
         if (data.ok) {
-            let status = '<span class="text-success"><i class="bi bi-check-circle me-1"></i>Conectado a <strong>' + (data.peer_name || 'panel remoto') + '</strong></span><br>';
+            let status = '<span class="text-success"><i class="bi bi-check-circle me-1"></i>Conectado a <strong>' + window.panelEsc(data.peer_name || 'panel remoto') + '</strong></span><br>';
             status += '<small class="text-muted">';
             status += 'API: ' + (data.api_ok ? '<span class="text-success">OK</span>' : '<span class="text-danger">FAIL</span>') + ' | ';
             status += 'SSH: ' + (data.ssh_ok ? '<span class="text-success">OK</span>' : '<span class="text-warning">Pendiente</span>') + ' | ';
@@ -405,7 +406,7 @@ function connectWithCode() {
             document.getElementById('connect-result').innerHTML = status;
             setTimeout(() => location.reload(), 2000);
         } else {
-            document.getElementById('connect-result').innerHTML = '<span class="text-danger"><i class="bi bi-x-circle me-1"></i>' + (data.error || 'Error desconocido') + '</span>';
+            document.getElementById('connect-result').innerHTML = '<span class="text-danger"><i class="bi bi-x-circle me-1"></i>' + window.panelEsc(data.error || 'Error desconocido') + '</span>';
         }
     })
     .catch(() => {

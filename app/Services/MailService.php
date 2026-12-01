@@ -614,6 +614,130 @@ class MailService
         }
     }
 
+    // ─── «Enviar copia a…» con varias direcciones ─────────────
+    // La copia es un alias con el nombre del propio buzón que lo incluye entre sus destinos:
+    // «buzón → buzón, copia1, copia2». Postfix entrega en el buzón y en cada copia, y como los alias
+    // se expanden en cadena vale también para lo que entra por otros alias y por el catch-all.
+    // (recipient_bcc_maps, el sistema anterior en la columna copy_to, solo admite UNA dirección y no
+    // copia lo que entra por el catch-all; esa columna queda como herencia y se vacía al guardar.)
+
+    /** Lista de direcciones (coma, espacio, punto y coma o salto de línea) → ['valid' => [...], 'invalid' => [...]]. Pura. */
+    public static function parseAddressList(string $raw): array
+    {
+        $valid = [];
+        $invalid = [];
+        foreach (preg_split('/[\s,;]+/', strtolower(trim($raw))) ?: [] as $a) {
+            if ($a === '') {
+                continue;
+            }
+            if (filter_var($a, FILTER_VALIDATE_EMAIL)) {
+                $valid[$a] = true;
+            } else {
+                $invalid[$a] = true;
+            }
+        }
+        return ['valid' => array_keys($valid), 'invalid' => array_keys($invalid)];
+    }
+
+    /** Si el destino de un alias con el nombre del buzón lo incluye a él mismo, devuelve las copias (el resto); si no, null. Pura. */
+    public static function copiesFromDestination(string $mailbox, string $destination): ?array
+    {
+        $mailbox = strtolower(trim($mailbox));
+        $list = self::parseAddressList($destination)['valid'];
+        if (!in_array($mailbox, $list, true)) {
+            return null;
+        }
+        return array_values(array_filter($list, static fn($a) => $a !== $mailbox));
+    }
+
+    /** Destino del alias de copia: el buzón primero y luego las copias, sin repetir ni incluirse dos veces. Pura. */
+    public static function copyDestination(string $mailbox, array $copies): string
+    {
+        $mailbox = strtolower(trim($mailbox));
+        $list = [$mailbox];
+        foreach ($copies as $c) {
+            $c = strtolower(trim((string)$c));
+            if ($c !== '' && !in_array($c, $list, true)) {
+                $list[] = $c;
+            }
+        }
+        return implode(',', $list);
+    }
+
+    /**
+     * Copias de un buzón para mostrarlas: las del alias de copia más la antigua copy_to si aún tiene.
+     * ['copies' => [...], 'alias_id' => ?int, 'legacy' => string, 'conflict' => ?string]
+     * conflict: hay algo con el nombre del buzón que no es un alias de copia (no se toca solo).
+     */
+    public static function getMailboxCopies(array $account): array
+    {
+        $email = strtolower((string)$account['email']);
+        $rows = Database::fetchAll(
+            "SELECT id, destination FROM mail_aliases WHERE mail_domain_id = :d AND lower(source) = :s AND is_catchall = false ORDER BY id",
+            ['d' => (int)$account['mail_domain_id'], 's' => $email]
+        );
+        $legacy = strtolower(trim((string)($account['copy_to'] ?? '')));
+        $out = ['copies' => [], 'alias_id' => null, 'legacy' => $legacy, 'conflict' => null];
+        if (count($rows) > 1) {
+            $out['conflict'] = 'Hay ' . count($rows) . " alias con el nombre {$email}: deja uno solo en Alias antes de cambiar las copias.";
+        } elseif (count($rows) === 1) {
+            $copies = self::copiesFromDestination($email, (string)$rows[0]['destination']);
+            if ($copies === null) {
+                $out['conflict'] = "El alias {$email} → {$rows[0]['destination']} desvía el correo de este buzón (no se queda aquí). Cámbialo en Alias.";
+            } else {
+                $out['copies'] = $copies;
+                $out['alias_id'] = (int)$rows[0]['id'];
+            }
+        }
+        if ($legacy !== '' && !in_array($legacy, $out['copies'], true)) {
+            $out['copies'][] = $legacy;
+        }
+        return $out;
+    }
+
+    /**
+     * Guarda las copias de un buzón (vacío = sin copia) como alias de copia y vacía la copy_to antigua.
+     * Crea, cambia o borra el alias con las funciones de siempre, así que se replica a los nodos de correo.
+     * Lanza error si hay un conflicto (ver getMailboxCopies) o una dirección no válida.
+     */
+    public static function setMailboxCopies(int $accountId, string $raw): array
+    {
+        $account = self::getAccount($accountId);
+        if (!$account) {
+            throw new \RuntimeException('Buzón no encontrado');
+        }
+        $email = strtolower((string)$account['email']);
+        $parsed = self::parseAddressList($raw);
+        if ($parsed['invalid']) {
+            throw new \InvalidArgumentException('Dirección no válida: ' . implode(', ', $parsed['invalid']));
+        }
+        $copies = array_values(array_filter($parsed['valid'], static fn($a) => $a !== $email));
+        $cur = self::getMailboxCopies($account);
+        if ($cur['conflict'] !== null) {
+            throw new \RuntimeException($cur['conflict']);
+        }
+        $before = $cur['copies'];
+        if (!$copies) {
+            if ($cur['alias_id']) {
+                self::deleteAlias($cur['alias_id']);
+            }
+        } else {
+            $dest = self::copyDestination($email, $copies);
+            if ($cur['alias_id']) {
+                self::updateAlias($cur['alias_id'], $dest, true);
+            } else {
+                self::createAlias((int)$account['mail_domain_id'], $email, $dest, false);
+            }
+        }
+        if ($cur['legacy'] !== '') {
+            self::updateAccount($accountId, ['copy_to' => '']);   // también en las réplicas
+        }
+        if ($before !== $copies) {
+            LogService::log('mail.copy', $email, 'Copias: ' . ($before ? implode(', ', $before) : '(ninguna)') . ' → ' . ($copies ? implode(', ', $copies) : '(ninguna)'));
+        }
+        return ['before' => $before, 'after' => $copies];
+    }
+
     /** NODE-side: upsert an alias into this node's LOCAL mail_aliases (idempotent). */
     public static function nodeUpsertAlias(array $payload): array
     {

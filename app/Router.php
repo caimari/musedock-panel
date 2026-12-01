@@ -124,10 +124,19 @@ class Router
     public static function redirect(string $path): void
     {
         // Prevent open redirect — only allow relative paths
-        if (!str_starts_with($path, '/')) {
+        // Auditoría 2026-11-30: «//evil.com» y «/\evil.com» son URLs absolutas para el navegador;
+        // tampoco se aceptan caracteres de control (evita partir la cabecera Location).
+        if (!self::isSafeLocalPath($path)) {
             $path = '/';
         }
         header("Location: {$path}");
         exit;
+    }
+
+    /** Ruta local segura: empieza por una sola «/» (no «//» ni «/\») y sin caracteres de control. */
+    public static function isSafeLocalPath(string $path): bool
+    {
+        return preg_match('#^/(?![/\\\\])#', $path) === 1
+            && preg_match('/[\x00-\x1F\x7F]/', $path) !== 1;
     }
 }

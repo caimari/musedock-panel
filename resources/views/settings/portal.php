@@ -341,7 +341,7 @@
                 <div class="col-md-4">
                     <div id="theme-card-<?= $themeId ?>" class="p-3 rounded text-center"
                          style="background:<?= $themeId === $portalTheme ? 'rgba(168,85,247,0.12)' : 'rgba(255,255,255,0.02)' ?>;border:2px solid <?= $themeId === $portalTheme ? '#a855f7' : '#1e293b' ?>;cursor:pointer;transition:all 0.15s;"
-                         onclick="selectTheme('<?= $themeId ?>')">
+                         onclick="selectTheme(<?= View::js((string)$themeId) ?>)"><?php /* Auditoría 2026-11-30: id como literal JS escapado */ ?>
                         <input type="radio" name="portal_theme" id="theme-<?= $themeId ?>" value="<?= View::e($themeId) ?>"
                                <?= $themeId === $portalTheme ? 'checked' : '' ?> style="display:none;">
                         <i class="bi <?= View::e($theme['preview']) ?>" style="font-size:2rem;color:<?= $themeId === $portalTheme ? '#a855f7' : '#64748b' ?>;"></i>
@@ -548,6 +548,8 @@ function selectTheme(id) {
 }
 
 function sendInvitation(customerId, name, email, hasAccess) {
+    // Auditoría 2026-11-30: nombre y email del cliente escapados antes de meterlos en el HTML del modal.
+    name = window.panelEsc(name); email = window.panelEsc(email);
     var title = hasAccess
         ? '<i class="bi bi-arrow-clockwise me-2" style="color:#a855f7;"></i>Reset password'
         : '<i class="bi bi-send me-2" style="color:#a855f7;"></i>Invitar al Portal';
@@ -581,6 +583,8 @@ function sendInvitation(customerId, name, email, hasAccess) {
 }
 
 function revokePortalAccess(customerId, name) {
+    // Auditoría 2026-11-30: nombre del cliente escapado en el HTML del modal.
+    name = window.panelEsc(name);
     Swal.fire({
         title: '<i class="bi bi-exclamation-triangle me-2" style="color:#ef4444;"></i>Revocar acceso',
         html: '<p style="color:#e2e8f0;">Revocar acceso al portal de <strong>' + name + '</strong>.</p>' +

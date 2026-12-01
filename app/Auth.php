@@ -5,6 +5,36 @@ use MuseDockPanel\Security\ClientIp;
 
 class Auth
 {
+    /** Hash bcrypt de una contraseña aleatoria desechada (solo para igualar tiempos). */
+    private const DUMMY_HASH = '$2y$10$.NFucMCVlMqGwqBjWJrbC.uBv6zPYXOaX6tfoBjrsv6icYnjfGe3a';
+
+    /**
+     * Auditoría 2026-11-30: sello de credenciales. Se guarda en la sesión al entrar y se compara
+     * en cada petición: al cambiar la contraseña, las demás sesiones (incluidas las de «Mantener
+     * la sesión iniciada») dejan de valer.
+     */
+    public static function credentialStamp(string $passwordHash): string
+    {
+        return hash('sha256', 'musedock-panel-session|' . $passwordHash);
+    }
+
+    /** Tras cambiar la contraseña propia: nuevo id de sesión y sello actualizado (esta sesión sigue). */
+    public static function refreshCredentialStamp(string $passwordHash): void
+    {
+        session_regenerate_id(true);
+        $_SESSION['_cred_stamp'] = self::credentialStamp($passwordHash);
+        $_SESSION['_user_checked'] = time();
+        // Mantener la cookie persistente si la sesión era de «Mantener la sesión iniciada».
+        $until = (int)($_SESSION['_remember_until'] ?? 0);
+        if ($until > time()) {
+            $p = session_get_cookie_params();
+            setcookie(session_name(), session_id(), [
+                'expires' => $until, 'path' => $p['path'] ?: '/', 'domain' => $p['domain'],
+                'secure' => $p['secure'], 'httponly' => true, 'samesite' => $p['samesite'] ?: 'Lax',
+            ]);
+        }
+    }
+
     public static function findActiveUser(string $username): ?array
     {
         $username = trim($username);
@@ -22,10 +52,13 @@ class Auth
     {
         $user = self::findActiveUser($username);
         if (!$user) {
+            // Auditoría 2026-11-30: verificación ficticia para que un usuario inexistente
+            // tarde lo mismo que uno real (no se puede enumerar por tiempo de respuesta).
+            password_verify($password, self::DUMMY_HASH);
             return null;
         }
 
-        if (!password_verify($password, $user['password_hash'])) {
+        if (!password_verify($password, (string)$user['password_hash'])) {
             return null;
         }
 
@@ -59,6 +92,8 @@ class Auth
             'username' => $user['username'],
             'role' => $user['role'],
         ];
+        $_SESSION['_cred_stamp'] = self::credentialStamp((string)($user['password_hash'] ?? ''));
+        $_SESSION['_user_checked'] = time();
         unset($_SESSION['_remember_until']);
         if ($remember) {
             $until = time() + self::rememberDays() * 86400;
@@ -96,26 +131,41 @@ class Auth
             return false;
         }
 
-        // Cada 60 s se comprueba que el admin sigue activo y se refresca su rol:
-        // un admin desactivado o degradado pierde el acceso sin esperar a que caduque la sesión.
-        if (time() - (int)($_SESSION['_user_checked'] ?? 0) > 60) {
-            try {
-                $row = Database::fetchOne(
-                    "SELECT role FROM panel_admins WHERE id = :id AND is_active = true",
-                    ['id' => $_SESSION['panel_user']['id'] ?? 0]
-                );
-                if (!$row) {
-                    unset($_SESSION['panel_user'], $_SESSION['_user_checked']);
-                    return false;
-                }
-                $_SESSION['panel_user']['role'] = $row['role'];
-                $_SESSION['_user_checked'] = time();
-            } catch (\Throwable) {
-                // Sin base de datos no se cierra la sesión (evita quedarse fuera del panel).
+        // En cada petición (una consulta por clave primaria) se comprueba que el admin sigue
+        // activo, se refresca su rol y se compara el sello de credenciales: un admin desactivado,
+        // degradado o con la contraseña cambiada pierde el acceso sin esperar a que caduque.
+        // Resultado memorizado por petición: check() se llama varias veces.
+        static $checkedThisRequest = null;
+        if ($checkedThisRequest !== null) {
+            return $checkedThisRequest;
+        }
+        try {
+            $row = Database::fetchOne(
+                "SELECT role, password_hash FROM panel_admins WHERE id = :id AND is_active = true",
+                ['id' => $_SESSION['panel_user']['id'] ?? 0]
+            );
+            if (!$row) {
+                unset($_SESSION['panel_user'], $_SESSION['_user_checked'], $_SESSION['_cred_stamp']);
+                return $checkedThisRequest = false;
             }
+            $stamp = self::credentialStamp((string)($row['password_hash'] ?? ''));
+            $own = (string)($_SESSION['_cred_stamp'] ?? '');
+            if ($own === '') {
+                // Sesiones abiertas antes de este cambio: se adoptan con el sello actual.
+                $_SESSION['_cred_stamp'] = $stamp;
+            } elseif (!hash_equals($stamp, $own)) {
+                // Contraseña cambiada en otra sesión: esta queda cerrada.
+                $_SESSION = [];
+                session_regenerate_id(true);
+                return $checkedThisRequest = false;
+            }
+            $_SESSION['panel_user']['role'] = $row['role'];
+            $_SESSION['_user_checked'] = time();
+        } catch (\Throwable) {
+            // Sin base de datos no se cierra la sesión (evita quedarse fuera del panel).
         }
 
-        return true;
+        return $checkedThisRequest = true;
     }
 
     public static function user(): ?array

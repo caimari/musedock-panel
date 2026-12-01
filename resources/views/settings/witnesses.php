@@ -117,13 +117,14 @@ function loadWitnessStatus() {
     const box = document.getElementById('witness-status');
     if (!box) return;
     box.textContent = 'Consultando…';
-    const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    // Auditoría 2026-11-30: escape común (también comillas simples) y cifras de la API escapadas.
+    const esc = window.panelEsc;
     fetch('/settings/witnesses/status', { cache: 'no-store' }).then(r => r.json()).then(d => {
         box.innerHTML = (d.witnesses || []).map(w => '<div class="mb-2"><strong>' + esc(w.name) + '</strong> '
             + (w.ok ? '<span class="badge bg-success">responde</span> <span class="text-muted">v' + esc(w.version) + '</span>' : '<span class="badge bg-danger">no responde</span> ' + esc(w.error))
             + (w.ok ? '<div class="d-flex flex-wrap gap-2 mt-1">' + Object.entries(w.targets || {}).map(([id, t]) =>
                 '<span class="badge ' + (t.ok ? 'bg-success-subtle text-success' : 'bg-danger-subtle text-danger') + '" title="' + esc(t.addr) + '">'
-                + esc(id) + ' · ' + (t.ok ? (t.latency_avg_ms ?? '?') + ' ms' : 'falla') + (t.loss_pct ? ' · ' + t.loss_pct + '%' : '') + '</span>').join('') + '</div>' : '')
+                + esc(id) + ' · ' + (t.ok ? esc(t.latency_avg_ms ?? '?') + ' ms' : 'falla') + (t.loss_pct ? ' · ' + esc(t.loss_pct) + '%' : '') + '</span>').join('') + '</div>' : '')
             + '</div>').join('') || '<span class="text-muted">Sin testigos.</span>';
     }).catch(() => { box.textContent = 'No se pudo consultar.'; });
 }

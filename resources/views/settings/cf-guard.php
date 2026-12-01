@@ -280,7 +280,8 @@ echo '* * * * * root EDGE_PROBE_CONF=/etc/musedock-edge-probe-panel.conf flock -
 (function () {
     const S = window.SwalDark || window.Swal;
     let modalOpen = false;
-    const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+    // Auditoría 2026-11-30: escape común del layout (incluye comillas simples).
+    const esc = window.panelEsc;
     document.querySelectorAll('.cfg-original').forEach(b => b.addEventListener('click', () => {
         modalOpen = true;
         const to = b.dataset.to === '1' ? '<strong style="color:#f6821f;">Con proxy</strong>' : '<strong>Sin proxy (directo)</strong>';

@@ -1333,11 +1333,12 @@ final class McpClusterTools
     private static function pageCheck(array $args): array
     {
         $path = (string)($args['path'] ?? '');
-        if (!preg_match('#^/[A-Za-z0-9/_.\-]*(\?[A-Za-z0-9_=&%.\-]*)?$#', $path) || str_contains($path, '..')) {
-            throw new \InvalidArgumentException('Ruta no válida (p. ej. /domains).');
+        // Auditoría 2026-11-30: sin query (?refresh=1 y similares disparaban trabajo como superadmin).
+        if (!preg_match('#^/[A-Za-z0-9/_.\-]*$#', $path) || str_contains($path, '..')) {
+            throw new \InvalidArgumentException('Ruta no válida (p. ej. /domains; sin parámetros ?…).');
         }
         // Solo páginas que se leen: nada que parezca una acción, aunque sea por GET.
-        if (preg_match('#/(logout|delete|remove|destroy|restart|reload|stop|start|run|apply|install|uninstall|purge|clear|reset|toggle|sync|promote|demote|fence|unfence|kill|reboot|rotate|enable|disable|ban|unban|suspend|activate|approve|reject|revoke|import|migrate|download|export)(\b|/|$|-)#i', $path)) {
+        if (preg_match('#/(logout|delete|remove|destroy|restart|reload|stop|start|run|apply|install|uninstall|purge|clear|reset|toggle|sync|promote|demote|fence|unfence|kill|reboot|rotate|enable|disable|ban|unban|suspend|activate|approve|reject|revoke|import|migrate|download|export|test|provision|stream|probe|refresh|check-now|recheck|generate|send)(\b|/|$|-)#i', $path)) {
             throw new \InvalidArgumentException('page_check solo carga páginas de consulta; esa ruta parece una acción y no se abre.');
         }
         $out = (string)shell_exec('timeout 90 php ' . escapeshellarg(PANEL_ROOT . '/bin/page-check.php') . ' ' . escapeshellarg($path) . ' 2>&1');
@@ -2196,6 +2197,13 @@ final class McpClusterTools
         [$addr, $bits] = array_pad(explode('/', $ip, 2), 2, null);
         if (!filter_var($addr, FILTER_VALIDATE_IP) || ($bits !== null && (!ctype_digit($bits) || (int)$bits > 128))) {
             throw new \InvalidArgumentException("No es una IP ni un rango CIDR válido: {$ip}");
+        }
+        // Auditoría 2026-11-30: un rango enorme en la lista blanca (p. ej. 0.0.0.0/0) anula fail2ban.
+        if ($bits !== null) {
+            $isV6 = str_contains($addr, ':');
+            if ((!$isV6 && (int)$bits > 32) || (int)$bits < ($isV6 ? 48 : 16)) {
+                throw new \InvalidArgumentException("Rango demasiado amplio o inválido para la lista blanca: {$ip} (mínimo /16 en IPv4 y /48 en IPv6).");
+            }
         }
         $in = array_keys(array_filter($banned, fn($l) => in_array($addr, $l, true)));
         $wl = !empty($args['whitelist']) && !in_array($ip, $ignore, true);

@@ -53,6 +53,7 @@ class ApiAuthMiddleware
                 if ($decrypted !== '' && hash_equals($decrypted, $token)) {
                     $_REQUEST['_api_node_id'] = (int)$node['id'];
                     $_REQUEST['_api_token'] = $token;
+                    $_REQUEST['_api_auth'] = 'node';
                     return true;
                 }
             }
@@ -67,8 +68,18 @@ class ApiAuthMiddleware
             } catch (\Throwable) {}
 
             if ($localToken !== '' && hash_equals($localToken, $token)) {
+                // Auditoría 2026-11-30: el token local también lo tienen los peers federados (va en
+                // el código de emparejamiento de federación). Desde la IP de un peer federado que no
+                // es nodo del cluster, ese token solo vale para /api/federation/* y /api/health.
+                if (!str_starts_with($uri, '/api/federation/') && $uri !== '/api/health'
+                    && self::isFederationPeerIp($clientIp)
+                    && !\MuseDockPanel\Services\ClusterService::isKnownNodeIp($clientIp)) {
+                    self::sendError(403, 'Este token no da acceso a la API del cluster desde un peer federado');
+                    return false;
+                }
                 $_REQUEST['_api_node_id'] = 0; // Local/external caller
                 $_REQUEST['_api_token'] = $token;
+                $_REQUEST['_api_auth'] = 'local';
                 return true;
             }
 
@@ -83,6 +94,7 @@ class ApiAuthMiddleware
                         && (str_starts_with($uri, '/api/federation/') || $uri === '/api/health')) {
                         $_REQUEST['_api_peer_id'] = (int)$peer['id'];
                         $_REQUEST['_api_token'] = $token;
+                        $_REQUEST['_api_auth'] = 'peer';
                         return true;
                     }
                 }
@@ -96,6 +108,32 @@ class ApiAuthMiddleware
 
         self::recordFailure($clientIp);
         self::sendError(401, 'Invalid or unrecognized token');
+        return false;
+    }
+
+    /**
+     * Auditoría 2026-11-30: ¿la IP es la de un peer federado (host de su api_url o ssh_host,
+     * también resueltos por DNS)? Sin tabla o sin peers: false.
+     */
+    private static function isFederationPeerIp(string $ip): bool
+    {
+        if ($ip === '' || !filter_var($ip, FILTER_VALIDATE_IP) || in_array($ip, ['127.0.0.1', '::1'], true)) {
+            return false;
+        }
+        try {
+            foreach (Database::fetchAll('SELECT api_url, ssh_host FROM federation_peers') as $p) {
+                foreach ([(string)(parse_url((string)$p['api_url'], PHP_URL_HOST) ?: ''), (string)$p['ssh_host']] as $h) {
+                    $h = trim($h, '[] ');
+                    if ($h === '') {
+                        continue;
+                    }
+                    if (filter_var($h, FILTER_VALIDATE_IP) ? $h === $ip : in_array($ip, @gethostbynamel($h) ?: [], true)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (\Throwable) {
+        }
         return false;
     }
 

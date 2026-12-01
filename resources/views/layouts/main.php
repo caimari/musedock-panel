@@ -29,6 +29,8 @@
         .sidebar-footer { padding: 1rem 1.25rem; border-top: 1px solid #334155; font-size: 0.8rem; }
         .sidebar-footer a { color: #94a3b8; text-decoration: none; }
         .sidebar-footer a:hover { color: #f87171; }
+        .sidebar-logout-btn { background: none; border: 0; padding: 0; color: #94a3b8; font-size: inherit; line-height: inherit; cursor: pointer; }
+        .sidebar-logout-btn:hover { color: #f87171; }
         .main-content { margin-left: var(--sidebar-w); min-height: 100vh; }
         .top-bar { padding: 1rem 2rem; border-bottom: 1px solid #1e293b; display: flex;
                    justify-content: space-between; align-items: center; gap: 1rem; background: #0f172a; }
@@ -159,6 +161,16 @@
             background: #111827;
         }
     </style>
+    <script>
+    // Auditoría 2026-11-30: escape HTML común para todo dato externo (dominios, registros DNS,
+    // nombres de nodos, respuestas de API…) que se meta en innerHTML o en atributos.
+    // Escapa también comillas: vale dentro de atributos entre comillas simples o dobles.
+    window.panelEsc = function (v) {
+        return String(v == null ? '' : v).replace(/[&<>"'`]/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;' }[c];
+        });
+    };
+    </script>
 </head>
 <body>
 <?php // Token CSRF siempre presente: los botones que montan su formulario con JS lo copian de
@@ -220,7 +232,11 @@
             <a href="/changelog" style="text-decoration:none;color:#64748b;" title="Changelog">v<?= View::e($panelVersion) ?></a>
         </div>
         <a href="/profile" style="text-decoration:none;color:#94a3b8;" title="Mi Perfil"><i class="bi bi-person-circle"></i> <?= View::e($currentUser['username'] ?? 'admin') ?></a>
-        <a href="/logout" class="float-end"><i class="bi bi-box-arrow-right"></i></a>
+        <?php /* Auditoría 2026-11-30: cerrar sesión por POST con CSRF (antes un enlace GET). */ ?>
+        <form method="POST" action="/logout" class="float-end d-inline m-0 p-0">
+            <?= View::csrf() ?>
+            <button type="submit" class="sidebar-logout-btn" title="Cerrar sesion" aria-label="Cerrar sesion"><i class="bi bi-box-arrow-right"></i></button>
+        </form>
     </div>
 </div>
 

@@ -411,7 +411,8 @@
             Swal.fire({
                 icon: 'warning',
                 title: 'Confirmacion de firewall',
-                html: '<div class="text-start small">' + message + '</div>' +
+                // Auditoría 2026-11-30: el mensaje es texto plano (lleva el proveedor DNS elegido): escapado.
+                html: '<div class="text-start small">' + window.panelEsc(message) + '</div>' +
                     '<label for="swal-panel-acme-password" class="form-label small mt-3 mb-1">Contrasena admin</label>' +
                     '<input type="password" id="swal-panel-acme-password" class="swal2-input m-0" style="width:100%;background:#0f172a;color:#e2e8f0;border:1px solid #334155;" placeholder="Tu contrasena de administrador" autocomplete="current-password">',
                 showCancelButton: true,
@@ -550,7 +551,8 @@
         Swal.fire({
             icon: 'warning',
             title: 'Cambiar la zona horaria de la máquina',
-            html: '<div class="text-start small"><p><code>' + sel.dataset.current + '</code> → <code>' + sel.value + '</code></p>'
+            // Auditoría 2026-11-30: zonas horarias escapadas en el HTML del modal.
+            html: '<div class="text-start small"><p><code>' + window.panelEsc(sel.dataset.current) + '</code> → <code>' + window.panelEsc(sel.value) + '</code></p>'
                 + '<p class="mb-0">Cambia la hora de <strong>todo el servidor</strong>: las tareas programadas (cron) pasarán a ejecutarse a otra hora y los registros cambiarán de hora. '
                 + 'En un cluster, todos los servidores deberían tener la misma.</p></div>',
             showCancelButton: true, confirmButtonText: 'Sí, cambiarla', cancelButtonText: 'Cancelar'

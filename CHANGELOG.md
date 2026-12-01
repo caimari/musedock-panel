@@ -2,6 +2,41 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [Sin publicar] — 2026-11-30 — Auditoría de seguridad
+
+### Corregido (incidente 2026-11-30 11:50 UTC en mortadelo)
+- **Caddy: un fallo de lectura de su API vaciaba srv0.** `cluster-worker` → `ensureCaddyHttpServerReady()` → `caddyPathExists()` devolvía «no existe» también ante un error (timeout, 5xx, respuesta vacía), y `caddyCreatePath()` «creaba» srv0 con `routes: []` mediante POST, que sustituye el server entero. Se perdieron 92 rutas (también las del Caddyfile: musedock.com, `*.musedock.com`, license; webmail; certificado del correo) y algunos dominios dieron 525 en Cloudflare hasta restaurarlas desde una copia. No fue un ataque: todas las órdenes salieron del propio worker (root, 127.0.0.1).
+- Nueva comprobación de tres estados `caddyPathState()` («existe», «no existe» confirmado con 200 + `null`, «no lo sé»), con relecturas. `caddyCreatePath()` solo escribe bajo un antepasado que existe confirmado y sobre una clave que no existe confirmada; cualquier lectura incierta aborta sin escribir. Antes, un `/apps/http/servers` ilegible hacía subir un nivel y el POST sobre `/apps/http` habría borrado todos los servers. Aplicado también al server del puerto del panel y al de redirección :80. Probado contra un Caddy simulado (errores, ausente, presente, ancestro ilegible).
+
+### Seguridad (crítico)
+- **Federación:** `/api/federation/prepare` ya no adopta usuarios existentes ni del sistema (un peer podía cambiar la contraseña de **root** con `username=root`). Guarda central en `SystemService`: nunca se crea, repara ni cambia la contraseña de root, del uid ≤ 1000 ni de usuarios que no sean de hosting.
+- **Federación:** el handshake ya **no entrega `cluster_local_token`** a los peers (con él tenían acceso completo a `/api/cluster/action`: clave SSH de root, `receive-files`, tokens de Cloudflare). Un handshake solo actualiza el registro del peer que se autentica.
+- **Federación:** `rollback` y `finalize` solo actúan sobre un destino preparado por este nodo para ese mismo dominio, usuario y migración (antes `rollback` borraba cualquier hosting). `finalize` aplica ajustes FPM con **lista blanca** (antes permitía `access.log`, `slowlog`, `auto_append_file`… que el master de FPM abre como root).
+- **Federar subdominio:** el `.env` del cliente se lee como su usuario y `DB_DATABASE`/`DB_USERNAME` se validan; antes iban sin escapar a comandos de root.
+- **Migraciones:** «Retomar» solo importa volcados creados por el panel (root, sin enlaces, sin escritura ajena); antes cogía cualquier `/tmp/mdpdb_*.sql`. Importaciones de volcados con `mysql --sandbox`. Descargas en un directorio privado (`/var/lib/musedock-panel/tmp`, 0700) y extracción/copia **como el usuario del hosting** (`UserExecService`), también en la migración por SSH, subdominios y reparación del núcleo de WordPress.
+
+### Seguridad (alto)
+- **Cluster:** un nodo con rol master rechaza las acciones que solo manda un master a sus nodos (`install-ssh-key`, `receive-files`, `sync-hosting`, `export-cf-accounts`, correo, etc.), salvo apartado y desde un nodo registrado. `demote` solo lo ordena el nodo que pasa a ser master. Cuerpo de `/api/cluster/action` limitado (1 MB / 50 MB). El heartbeat ya no pone en standby a un master ni usa el primer valor de `X-Forwarded-For`. Una petición de cambio de mando avisa siempre a los administradores.
+- **Copias y gestor de archivos:** restauración, subida y descarga como el usuario del hosting y `chown -R -P` sin seguir enlaces (antes root seguía enlaces del cliente). Las copias remotas se validan antes de enseñarlas.
+- **XSS:** registros DNS de Cloudflare, ficha del hosting, copias remotas y otras vistas escapan los datos externos (`window.panelEsc`) y los `onclick` leen `data-*`.
+- **Relevo:** el cambio de puerto de Caddy (`switchCaddyPort`/`restoreCaddyPort`) es en caliente por la API, tocando solo `listen`, con If-Match y comprobación de rutas/hosts; **ya no hace `systemctl reload caddy`**, que en pleno relevo dejaba sin rutas de runtime a los hostings durante minutos (y además no cambiaba el puerto: ningún Caddyfile leía el override).
+
+### Seguridad (medio/bajo)
+- Bloqueo de ficheros sensibles por hosting (`SensitiveFilesService`): también `*.lic` y `*.pek` (licencia y clave de cifrado de apps PHP de terceros; caso telehub.tv/config, Kanrit WebTV, descargables hasta 2026-12-01). Se aplica al reconstruir la ruta (`bin/sensitive-files-apply.php --domain=… --apply`).
+- Instalador: falla cerrado si no puede comprobar los admins (503) y queda bloqueado con `storage/.installed`.
+- `/api/*` sin sesión solo para las rutas que se autentican solas (lista explícita en `AuthMiddleware`).
+- IP del cliente centralizada en `ClientIp` (X-Real-Ip / último salto de Caddy; `PANEL_PROXY_SECRET` opcional), también en `/api/internal/smtp-config`.
+- TOTP de un solo uso por paso, cambiar la contraseña cierra las demás sesiones, cambiar el email pide la contraseña, cerrar sesión solo por POST con CSRF, `password_verify` ficticio con usuario inexistente, redirecciones solo a rutas locales.
+- BD: `quoteLiteral`/`$lit` escapan la barra invertida, usuarios validados, DROP de PostgreSQL con identificador correcto (antes fallaba siempre).
+- Versión de PHP de un hosting validada (`X.Y` instalada) antes de guardarla y en cada `systemctl`.
+- `federation-ssh-guard` rechaza `rsync -K`/`-L` y `--keep-dirlinks`/`--copy-links`. MCP: `fail2ban_manage` no admite rangos mayores que /16 (IPv4) o /48 (IPv6) en la lista blanca; `page_check` sin parámetros de consulta y sin rutas de prueba/streaming.
+- Lista de baneo de WordPress: no se duplica la ruta (lectura completa + If-Match).
+- CSP estricta en modo solo informe; aviso de PHP sin parchear con las versiones del 19-11-2026 (8.2.36, 8.3.37, 8.4.28, 8.5.13).
+
+### Notas de despliegue
+- `bin/federation-ssh-guard` hay que copiarlo a `/usr/local/bin/` (root) en cada nodo.
+- Nodos con versión anterior: siguen funcionando; un peer antiguo que pidiera `cluster_local_token` en el handshake ya no lo recibe.
+
 ## [1.0.411] — 2026-10-26 — «Suspender y quitar de Caddy» también en las réplicas
 
 ### Corregido

@@ -18,16 +18,20 @@ class ClusterPairController
         header('Cache-Control: no-store');
         $raw = (string)file_get_contents('php://input', false, null, 0, 8192);
         $in = json_decode($raw, true);
-        // Detrás de Caddy REMOTE_ADDR es 127.0.0.1: la IP real llega en X-Real-Ip /
-        // X-Forwarded-For, que solo se aceptan si el cliente directo es local.
-        $fromIp = (string)($_SERVER['REMOTE_ADDR'] ?? '');
-        if (in_array($fromIp, ['127.0.0.1', '::1'], true)) {
-            foreach ([$_SERVER['HTTP_X_REAL_IP'] ?? '', explode(',', (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''))[0]] as $cand) {
-                if (filter_var(trim($cand), FILTER_VALIDATE_IP)) {
-                    $fromIp = trim($cand);
-                    break;
-                }
+        // Auditoría 2026-11-30: la IP que ve el admin es la de la conexión (ClientIp: solo cree
+        // las cabeceras del proxy si vienen de Caddy con PANEL_PROXY_SECRET). Si las cabeceras
+        // declaran otra IP se muestran las dos, marcadas, para no aprobar un nodo engañado.
+        $realIp = \MuseDockPanel\Security\ClientIp::resolve();
+        $declaredIp = '';
+        foreach ([$_SERVER['HTTP_X_REAL_IP'] ?? '', explode(',', (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''))[0]] as $cand) {
+            if (filter_var(trim((string)$cand), FILTER_VALIDATE_IP)) {
+                $declaredIp = trim((string)$cand);
+                break;
             }
+        }
+        $fromIp = $realIp !== '' ? $realIp : (string)($_SERVER['REMOTE_ADDR'] ?? '');
+        if ($declaredIp !== '' && $declaredIp !== $fromIp) {
+            $fromIp .= " (declarada {$declaredIp} — NO COINCIDE)";
         }
         [$code, $body] = ClusterPairingService::handleIncomingRequest(is_array($in) ? $in : [], $fromIp);
         http_response_code($code);

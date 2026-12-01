@@ -16,21 +16,8 @@ require_once dirname(__DIR__) . '/app/ChatGpt/IngressPolicy.php';
 if ($allowedRaw !== '' && $routerPath !== '/api/ingress/domains'
     && !\MuseDockPanel\ChatGpt\IngressPolicy::exempt($routerPath, $_SERVER)) {
     $allowedIps = array_filter(array_map('trim', explode(',', $allowedRaw)));
-    $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '';
-    $clientIp = '';
-
-    if (in_array($remoteAddr, ['127.0.0.1', '::1'], true) && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-        foreach (explode(',', (string)$_SERVER['HTTP_X_FORWARDED_FOR']) as $candidate) {
-            $candidate = trim($candidate);
-            if (filter_var($candidate, FILTER_VALIDATE_IP)) {
-                $clientIp = $candidate;
-                break;
-            }
-        }
-    }
-    if ($clientIp === '' && filter_var($remoteAddr, FILTER_VALIDATE_IP)) {
-        $clientIp = $remoteAddr;
-    }
+    // Auditoría 2026-11-30: misma resolución que el resto del panel (PANEL_PROXY_SECRET).
+    $clientIp = \MuseDockPanel\Security\ClientIp::resolve();
 
     $cidrMatch = static function (string $ip, string $rule): bool {
         if (!str_contains($rule, '/')) {

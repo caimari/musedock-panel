@@ -85,11 +85,11 @@ class DatabaseService
                 return ['ok' => false, 'error' => 'No se pudo determinar el metodo de autenticacion de MySQL. Verifica MYSQL_AUTH_METHOD en .env'];
             }
             $ident = '`' . str_replace('`', '``', $dbName) . '`';
-            $lit = static fn(string $v) => "'" . str_replace("'", "\\'", $v) . "'";
+            $lit = static fn(string $v) => self::mysqlLiteral($v);
             $sql = "CREATE DATABASE IF NOT EXISTS {$ident} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; "
                  . "CREATE USER IF NOT EXISTS {$lit($dbUser)}@'localhost' IDENTIFIED BY {$lit($pass)}; "
                  . "GRANT ALL PRIVILEGES ON {$ident}.* TO {$lit($dbUser)}@'localhost'; FLUSH PRIVILEGES;";
-            $out = (string)self::runWithStdin($mysql . ' 2>&1', $sql . "\n");
+            $out = (string)self::runWithStdin($mysql . self::mysqlSandboxArg() . ' 2>&1', $sql . "\n");
             if (stripos($out, 'ERROR') !== false) {
                 LogService::log('database.create.error', $dbName, "MySQL error: {$out}");
                 return ['ok' => false, 'error' => 'Error al crear la base de datos en MySQL: ' . $out];
@@ -131,9 +131,9 @@ class DatabaseService
             if ($mysql === null) {
                 return ['ok' => false, 'error' => 'No se pudo determinar el acceso root a MySQL (MYSQL_AUTH_METHOD).'];
             }
-            $lit = static fn(string $v) => "'" . str_replace("'", "\\'", $v) . "'";
+            $lit = static fn(string $v) => self::mysqlLiteral($v);
             $sql = "ALTER USER {$lit($user)}@'localhost' IDENTIFIED BY {$lit($pass)}; FLUSH PRIVILEGES;";
-            $out = (string)self::runWithStdin($mysql . ' 2>&1', $sql . "\n");
+            $out = (string)self::runWithStdin($mysql . self::mysqlSandboxArg() . ' 2>&1', $sql . "\n");
         }
         if (stripos($out, 'ERROR') !== false) {
             LogService::log('database.password.error', (string)($db['db_name'] ?? $user), 'Cambio de contraseña rechazado por el motor');
@@ -154,6 +154,185 @@ class DatabaseService
             return $pass === '' ? null : 'mysql ' . self::mysqlDefaultsFileArg($pass) . ' -u root';
         }
         return null;
+    }
+
+    /**
+     * Literal de cadena MySQL. Auditoría 2026-11-30: antes solo se escapaba ' con \' y una
+     * barra invertida al final del valor rompía la cita (inyección SQL como root). Se escapa
+     * primero \ y luego ' (como '') y NUL.
+     */
+    public static function mysqlLiteral(string $v): string
+    {
+        return "'" . str_replace(['\\', "'", "\0"], ['\\\\', "''", '\\0'], $v) . "'";
+    }
+
+    /** Identificador PostgreSQL entre comillas dobles. */
+    public static function pgIdent(string $name): string
+    {
+        return '"' . str_replace('"', '""', $name) . '"';
+    }
+
+    /** Nombre de base o usuario aceptable (letras, números y guion bajo). */
+    public static function isSafeName(string $name, int $max = 63): bool
+    {
+        return $max > 0 && preg_match('/^[A-Za-z0-9_]{1,' . $max . '}$/', $name) === 1;
+    }
+
+    /**
+     * ' --sandbox' si el cliente mysql lo admite (MariaDB >= 10.5.25/10.6.18): bloquea
+     * `\!`, `system`, `source`... en lo que se le pase por stdin. '' si no lo admite.
+     */
+    public static function mysqlSandboxArg(): string
+    {
+        static $arg = null;
+        if ($arg === null) {
+            $help = (string)@shell_exec('mysql --help 2>/dev/null');
+            $arg = str_contains($help, '--sandbox') ? ' --sandbox' : '';
+        }
+        return $arg;
+    }
+
+    /**
+     * Línea de shell REMOTA (sin escapar para ssh: el llamante la escapa entera UNA vez)
+     * que importa por stdin en MySQL con --sandbox si el cliente remoto lo admite.
+     */
+    public static function remoteMysqlImportCmd(string $dbUser, string $dbName): string
+    {
+        return 'if mysql --help 2>/dev/null | grep -q -- --sandbox; then S=--sandbox; else S=; fi; mysql $S -u '
+            . escapeshellarg($dbUser) . ' ' . escapeshellarg($dbName);
+    }
+
+    /** ¿El psql instalado tiene modo restringido (\restrict, PG >= 13.22/14.19/...)? */
+    public static function psqlSupportsRestrict(): bool
+    {
+        static $ok = null;
+        if ($ok === null) {
+            $ok = str_contains((string)@shell_exec('psql --help=commands 2>/dev/null'), '\\restrict');
+        }
+        return $ok;
+    }
+
+    /**
+     * Respaldo para clientes sin sandbox/restrict: ¿el volcado trae comandos del propio
+     * cliente (shell, ficheros) fuera de los datos de COPY? Si los trae no se importa.
+     */
+    public static function dumpHasClientCommands(string $file, string $type): bool
+    {
+        $fh = @fopen($file, 'rb');
+        if ($fh === false) {
+            return true;
+        }
+        $inCopy = false;
+        $bad = false;
+        while (($line = fgets($fh)) !== false) {
+            if ($type === 'pgsql') {
+                if ($inCopy) {
+                    if (rtrim($line, "\r\n") === '\\.') {
+                        $inCopy = false;
+                    }
+                    continue;
+                }
+                if (preg_match('/^\s*COPY\s.+\sFROM\s+stdin/i', $line)) {
+                    $inCopy = true;
+                    continue;
+                }
+                if (preg_match('/(^|\s|;)\\\\[A-Za-z!]/', $line) && !preg_match('/^\\\\(un)?restrict\s+\S+\s*$/', rtrim($line, "\r\n"))) {
+                    $bad = true;
+                    break;
+                }
+            } elseif (preg_match('/(^|[^\\\\])\\\\[!.]|^\s*(system|source)\s/i', $line)) {
+                $bad = true;
+                break;
+            }
+        }
+        fclose($fh);
+        return $bad;
+    }
+
+    /**
+     * Importa un volcado MySQL con el cliente en modo sandbox (sin `\!` ni `source`).
+     * $mysqlCmd = prefijo del cliente (p. ej. mysqlCommand()). Devuelve ['code','out'].
+     */
+    public static function importMysqlDump(string $mysqlCmd, string $dbName, string $file): array
+    {
+        if (!is_file($file) || is_link($file)) {
+            return ['code' => 1, 'out' => 'ERROR: volcado no encontrado'];
+        }
+        $sandbox = self::mysqlSandboxArg();
+        if ($sandbox === '' && self::dumpHasClientCommands($file, 'mysql')) {
+            return ['code' => 1, 'out' => 'ERROR: el volcado trae comandos del cliente mysql (\\!, system, source); importación rechazada'];
+        }
+        return self::runWithStdinFile($mysqlCmd . $sandbox . ' ' . escapeshellarg($dbName) . ' 2>&1', $file);
+    }
+
+    /**
+     * Importa un volcado SQL plano de PostgreSQL con psql en modo restringido: se antepone
+     * `\restrict <clave aleatoria>`, así ningún meta-comando del volcado (`\!`, `\o |`,
+     * `\copy ... program`) se ejecuta. Se quitan las líneas \restrict/\unrestrict propias
+     * del volcado (pg_dump reciente) para no ensuciar la salida. Devuelve ['code','out'].
+     */
+    public static function importPgDump(string $dbName, string $file, ?string $port = null): array
+    {
+        if (!is_file($file) || is_link($file)) {
+            return ['code' => 1, 'out' => 'ERROR: volcado no encontrado'];
+        }
+        $restrict = self::psqlSupportsRestrict();
+        if (!$restrict && self::dumpHasClientCommands($file, 'pgsql')) {
+            return ['code' => 1, 'out' => 'ERROR: el volcado trae meta-comandos de psql; importación rechazada'];
+        }
+        $cmd = 'sudo -u postgres psql -X' . ($port !== null ? ' -p ' . escapeshellarg($port) : '')
+            . ' -d ' . escapeshellarg($dbName) . ' 2>&1';
+        $prefix = $restrict ? '\\restrict ' . bin2hex(random_bytes(16)) . "\n" : '';
+        return self::runWithStdinFile($cmd, $file, $prefix, true);
+    }
+
+    /**
+     * Ejecuta $cmd con el contenido de $file por stdin (sin cargarlo en memoria) y la
+     * salida a un temporal privado (sin bloqueos con salidas largas). Con $prefix se
+     * escribe antes del fichero; con $dropRestrict se omiten sus líneas \restrict.
+     */
+    public static function runWithStdinFile(string $cmd, string $file, string $prefix = '', bool $dropRestrict = false): array
+    {
+        $outFile = UserExecService::createPrivateFile('mdp_out_', '.log');
+        if ($outFile === null) {
+            $old = umask(077);
+            $outFile = tempnam(sys_get_temp_dir(), 'mdp_out_');
+            umask($old);
+            if ($outFile === false) {
+                return ['code' => 127, 'out' => 'ERROR: sin fichero temporal para la salida'];
+            }
+        }
+        $stream = $prefix === '' && !$dropRestrict;
+        $desc = [
+            0 => $stream ? ['file', $file, 'r'] : ['pipe', 'r'],
+            1 => ['file', $outFile, 'w'],
+            2 => ['redirect', 1],
+        ];
+        $proc = @proc_open(['/bin/sh', '-c', $cmd], $desc, $pipes);
+        if (!is_resource($proc)) {
+            @unlink($outFile);
+            return ['code' => 127, 'out' => ''];
+        }
+        if (!$stream) {
+            @fwrite($pipes[0], $prefix);
+            $fh = @fopen($file, 'rb');
+            if ($fh !== false) {
+                while (($line = fgets($fh)) !== false) {
+                    if ($dropRestrict && preg_match('/^\\\\(un)?restrict\s+\S+\s*$/', rtrim($line, "\r\n"))) {
+                        continue;
+                    }
+                    if (@fwrite($pipes[0], $line) === false) {
+                        break;
+                    }
+                }
+                fclose($fh);
+            }
+            fclose($pipes[0]);
+        }
+        $code = proc_close($proc);
+        $out = (string)@file_get_contents($outFile, false, null, 0, 1048576);
+        @unlink($outFile);
+        return ['code' => (int)$code, 'out' => $out];
     }
 
     /**

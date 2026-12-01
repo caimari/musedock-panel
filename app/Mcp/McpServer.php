@@ -54,7 +54,7 @@ final class McpServer
                             . 'Documentación del panel (solo texto de ayuda, sin datos del servidor): docs_catalog lista y clasifica TODAS las guías, docs_search busca en su contenido y docs_read lee una guía entera; consúltalas antes de explicar cómo funciona algo del panel. Herramientas de lectura para consultar el estado del servidor, del cluster, servicios, correo, certificados y failover. '
                             . 'Usa list_nodes y el argumento `node` para consultar otros nodos del cluster desde el master. '
                             . 'clone_inventory detecta lo que habría que clonar para crear un slave exacto, incluido lo que el panel no gestiona. '
-                            . 'Herramientas de correo que MODIFICAN (mail_domain_create, mail_dns_publish, mail_mailbox_create, mail_alias_create, mail_sender_map_apply):'
+                            . 'Herramientas de correo que MODIFICAN (mail_domain_create, mail_dns_publish, mail_mailbox_create, mail_alias_create, mail_alias_update, mail_alias_delete, mail_mailbox_delete, mail_sender_map_apply):'
                             . 'llámalas SIEMPRE primero sin apply para obtener el plan, muéstraselo al usuario y pide su confirmación explícita '
                             . 'antes de repetir la llamada con apply=true. Nunca pidas, escribas ni muestres contraseñas en la conversación: '
                             . 'si no se indica una, el panel la genera y el usuario la ve en Ajustes → MCP → Credenciales pendientes. '
@@ -73,7 +73,8 @@ final class McpServer
                             . 'filesync_extra_paths (en el master) añade a la copia de ficheros carpetas de apps fuera de /var/www (p. ej. /opt/app), solo hacia los nodos elegidos. '
                             . 'cluster_drift (en el master) dice qué es distinto entre master y nodos. hosting_php_settings cambia límites de PHP de un hosting. '
                             . 'firewall_audit dice por cada puerto si está abierto a todo internet, solo a ciertas IPs o cerrado (simula el paquete, no se fía de reglas sueltas). '
-                            . 'Norma: estas herramientas crean, actualizan y sincronizan; ninguna borra datos por decisión propia.',
+                            . 'Copia de un buzón a otra dirección: alias con su mismo nombre que lo incluye a él («buzon@x → buzon@x, copia@y»; vale también para el catch-all). Pasar un buzón a alias: revisar con mail_mailbox_stats, mail_mailbox_delete (se niega si tiene correos o si un alias le entrega) y luego mail_alias_create. '
+                            . 'Norma: estas herramientas crean, actualizan y sincronizan; las de borrar (mail_alias_delete, mail_mailbox_delete) solo se usan cuando el usuario lo pide, nunca por decisión propia.',
                     ]);
 
                 case 'ping':

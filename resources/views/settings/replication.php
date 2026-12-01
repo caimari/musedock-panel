@@ -96,7 +96,8 @@
         else if (v.includes('incompatible')) cls = 'danger';
         else if (v.includes('error') || v.includes('desconect')) cls = 'warning';
         else if (v.includes('pending') || v.includes('pendiente')) cls = 'info';
-        return '<span class="badge bg-' + cls + '">' + (s || '—') + '</span>';
+        // Auditoría 2026-11-30: el estado viene de la API; se escapa (esc se declara abajo pero solo se llama tras cargar).
+        return '<span class="badge bg-' + cls + '">' + esc(s || '—') + '</span>';
     };
     const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
     function load() {
@@ -214,13 +215,15 @@
                 if(out){ out.innerHTML='<span class="text-info">Procesando…</span>'; }
                 fetch('/settings/replication/setup-master-cluster', {method:'POST', headers:{'X-Requested-With':'XMLHttpRequest'}, body:body})
                   .then(function(r){return r.json();}).then(function(d){
+                    // Auditoría 2026-11-30: plan, usuario, password y error vienen de la API; se escapan.
+                    var esc = window.panelEsc;
                     if(!out) return;
                     if(d.ok && d.dry_run){
-                        out.innerHTML='<div class="alert alert-info py-2 mb-0"><b>Simulación (no se cambió nada):</b><ul class="mb-0 mt-1">'+((d.plan||[]).map(function(p){return '<li>'+p+'</li>';}).join(''))+'</ul></div>';
+                        out.innerHTML='<div class="alert alert-info py-2 mb-0"><b>Simulación (no se cambió nada):</b><ul class="mb-0 mt-1">'+((d.plan||[]).map(function(p){return '<li>'+esc(p)+'</li>';}).join(''))+'</ul></div>';
                     } else if(d.ok){
-                        out.innerHTML='<div class="alert alert-success py-2 mb-0"><b>Master activado.</b><br>Usuario replicación: <code>'+(d.repl_user||'')+'</code><br>Password: <code>'+(d.repl_pass||'(ya existía)')+'</code><br><small>Copia estos datos para configurar el slave.</small></div>';
+                        out.innerHTML='<div class="alert alert-success py-2 mb-0"><b>Master activado.</b><br>Usuario replicación: <code>'+esc(d.repl_user||'')+'</code><br>Password: <code>'+esc(d.repl_pass||'(ya existía)')+'</code><br><small>Copia estos datos para configurar el slave.</small></div>';
                     } else {
-                        out.innerHTML='<div class="alert alert-danger py-2 mb-0">'+(d.error||'Error')+'</div>';
+                        out.innerHTML='<div class="alert alert-danger py-2 mb-0">'+esc(d.error||'Error')+'</div>';
                     }
                   }).catch(function(){ if(out) out.innerHTML='<div class="alert alert-danger py-2 mb-0">Error de red</div>'; });
             };

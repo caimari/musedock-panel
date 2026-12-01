@@ -33,6 +33,64 @@ class FederationApiController
         return $rc;
     }
 
+    /** Auditoría 2026-11-30: migration_id con el formato que generan los peers (UUID o «reclone-<n>»). */
+    private function validMigrationId(mixed $id): bool
+    {
+        return is_string($id) && preg_match('/^[A-Za-z0-9-]{1,36}$/', $id) === 1;
+    }
+
+    /** Auditoría 2026-11-30: hash de /etc/shadow con formato crypt válido (o bloqueado con «!»). */
+    private function validPasswordHash(mixed $hash): bool
+    {
+        return is_string($hash) && strlen($hash) <= 512
+            && preg_match('#^!?\$(1|5|6|y|gy|7|2[abxy])\$[./A-Za-z0-9$=]+$#', $hash) === 1;
+    }
+
+    /**
+     * Auditoría 2026-11-30: ¿preparó ESTE nodo (con /prepare) un destino para ese dominio y usuario?
+     * Es lo único que autoriza a finalize/rollback a tocar el usuario, sus bases y su carpeta.
+     * $anyMigration=true acepta el registro de cualquier migración (re-clonado forzado, que
+     * borra el clon anterior con un migration_id nuevo «reclone-<n>»).
+     * Compatibilidad: los prepare anteriores a esta versión no guardaban dominio/usuario; se
+     * aceptan si hay «Preparing destination for: <dominio>» y «Destination prepared» con el
+     * mismo UID que tiene hoy el usuario, en la misma migración.
+     */
+    private function hasPrepareRecord(string $migrationId, string $domain, string $username, bool $anyMigration = false): bool
+    {
+        if ($domain === '' || $username === '') {
+            return false;
+        }
+        try {
+            $sql = "SELECT migration_id FROM hosting_migration_logs
+                     WHERE step = 'prepare' AND message = 'Tentative destination state'
+                       AND metadata->>'domain' = :d AND metadata->>'username' = :u";
+            $params = ['d' => $domain, 'u' => $username];
+            if (!$anyMigration) {
+                $sql .= ' AND migration_id = :m';
+                $params['m'] = $migrationId;
+            }
+            if (Database::fetchOne($sql . ' LIMIT 1', $params)) {
+                return true;
+            }
+
+            // Formato antiguo (prepare hecho antes de esta versión).
+            $uid = trim((string)shell_exec('id -u ' . escapeshellarg($username) . ' 2>/dev/null'));
+            $sqlOld = "SELECT a.migration_id FROM hosting_migration_logs a
+                         JOIN hosting_migration_logs b ON b.migration_id = a.migration_id
+                        WHERE a.step = 'prepare' AND a.message = :msg
+                          AND b.step = 'prepare' AND b.message = 'Destination prepared'
+                          AND (b.metadata->>'domain') IS NULL AND b.metadata->>'uid' = :uid";
+            $paramsOld = ['msg' => "Preparing destination for: {$domain}", 'uid' => $uid];
+            if (!$anyMigration) {
+                $sqlOld .= ' AND a.migration_id = :m';
+                $paramsOld['m'] = $migrationId;
+            }
+            return $uid !== '' && (bool)Database::fetchOne($sqlOld . ' LIMIT 1', $paramsOld);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
     private function rejectInvalidIdentity(array $input): bool
     {
         $err = null;
@@ -206,8 +264,11 @@ class FederationApiController
             echo json_encode(['ok' => false, 'error' => 'domain and username are required']);
             return;
         }
-
-        FederationMigrationService::log($migrationId, 'prepare', 'info', "Preparing destination for: {$domain}");
+        if (!$this->validMigrationId($migrationId)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'migration_id no válido']);
+            return;
+        }
 
         // Check domain not already hosted
         $existing = Database::fetchOne('SELECT id FROM hosting_accounts WHERE domain = :d', ['d' => $domain]);
@@ -215,6 +276,25 @@ class FederationApiController
             echo json_encode(['ok' => false, 'error' => "Domain already exists: {$domain}"]);
             return;
         }
+
+        // Auditoría 2026-11-30: el destino nunca adopta un usuario que ya exista (root, el
+        // administrador, vmail o el de OTRA cuenta): solo el que creó un prepare anterior de esta
+        // misma migración (reintento). Antes username=root acababa en «usermod -p <hash> root».
+        $userExisted = trim((string)shell_exec('id -u ' . escapeshellarg($username) . ' 2>/dev/null')) !== '';
+        if ($userExisted) {
+            $why = SystemService::protectedSystemUserReason($username);
+            $owner = Database::fetchOne('SELECT domain FROM hosting_accounts WHERE username = :u', ['u' => $username]);
+            if ($why !== null || $owner || !$this->hasPrepareRecord($migrationId, $domain, $username)) {
+                http_response_code(409);
+                $reason = $why !== null ? "usuario del sistema protegido ({$why})"
+                    : ($owner ? "es el usuario de otra cuenta de este servidor" : "ya existe en este servidor y no lo creó esta migración");
+                FederationMigrationService::log($migrationId, 'prepare', 'error', "Prepare rechazado: el usuario {$username} {$reason}");
+                echo json_encode(['ok' => false, 'error' => "El usuario {$username} {$reason}. Elimínalo o usa otro nombre."]);
+                return;
+            }
+        }
+
+        FederationMigrationService::log($migrationId, 'prepare', 'info', "Preparing destination for: {$domain}");
 
         // Try to preserve the origin UID; if taken, pass null so createSystemUser
         // allocates from the dedicated hosting band (never the OS/admin range) and
@@ -235,10 +315,25 @@ class FederationApiController
             return;
         }
 
-        // Set the same password hash as origin (preserves user's password)
+        // Auditoría 2026-11-30: estado del destino provisional (lo exigen finalize y rollback).
+        FederationMigrationService::log($migrationId, 'prepare', 'info', 'Tentative destination state', [
+            'domain'       => $domain,
+            'username'     => $username,
+            'uid'          => $createdUid,
+            'created_user' => !$userExisted,
+            'peer_id'      => (int)($_REQUEST['_api_peer_id'] ?? 0),
+            'tentative'    => true,
+        ]);
+
+        // Set the same password hash as origin (preserves user's password).
+        // Auditoría 2026-11-30: solo al usuario recién creado por esta migración y con formato crypt válido.
         $passwordHash = $input['password_hash'] ?? '';
         if (!empty($passwordHash) && $passwordHash !== '!' && $passwordHash !== '*') {
-            exec("usermod -p " . escapeshellarg($passwordHash) . " " . escapeshellarg($username) . " 2>&1");
+            if ($this->validPasswordHash($passwordHash) && SystemService::protectedSystemUserReason($username) === null) {
+                SystemService::setPasswordHash($username, $passwordHash);
+            } else {
+                FederationMigrationService::log($migrationId, 'prepare', 'warn', 'Hash de contraseña no válido: no se aplica');
+            }
         }
 
         // Create directory structure
@@ -318,6 +413,8 @@ class FederationApiController
         FederationMigrationService::log($migrationId, 'prepare', 'info', "Destination prepared", [
             'uid' => $createdUid,
             'databases' => $createdDbs,
+            'domain' => $domain,
+            'username' => $username,
         ]);
 
         echo json_encode([
@@ -345,6 +442,26 @@ class FederationApiController
         $domain      = $input['domain'] ?? '';
         $username    = $input['username'] ?? '';
 
+        // Auditoría 2026-11-30: solo se activa lo que preparó /prepare en ESTE nodo para esa misma
+        // migración, dominio y usuario (si no, cualquiera con token creaba un pool de PHP y una ruta
+        // de Caddy con el usuario de otra cuenta).
+        if (!$this->validMigrationId($migrationId) || $domain === '' || $username === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'migration_id, domain y username son obligatorios']);
+            return;
+        }
+        if (SystemService::protectedSystemUserReason($username) !== null
+            || !$this->hasPrepareRecord($migrationId, $domain, $username)) {
+            http_response_code(409);
+            echo json_encode(['ok' => false, 'error' => 'No hay un prepare de esta migración para ese dominio y usuario en este servidor']);
+            return;
+        }
+        if (Database::fetchOne('SELECT id FROM hosting_accounts WHERE domain = :d', ['d' => $domain])) {
+            http_response_code(409);
+            echo json_encode(['ok' => false, 'error' => "El dominio {$domain} ya está activo en este servidor"]);
+            return;
+        }
+
         // Get account info from the prepare step
         $homeDir = "/var/www/vhosts/{$domain}";
         $docRoot = "{$homeDir}/httpdocs";
@@ -366,26 +483,42 @@ class FederationApiController
             if (file_exists($poolFile)) {
                 $poolContent = file_get_contents($poolFile);
 
-                // Descartar claves/valores con saltos de línea o caracteres de control
-                // (evita inyectar directivas arbitrarias en el pool de PHP-FPM)
-                $cleanCfg = static function ($cfg): array {
-                    $r = [];
-                    foreach ((array)$cfg as $k => $v) {
-                        if (is_scalar($v) && preg_match('/^[A-Za-z0-9_.]{1,64}$/', (string)$k)
-                            && !preg_match('/[\x00-\x1f\x7f]/', (string)$v)) {
-                            $r[$k] = $v;
-                        }
+                // Auditoría 2026-11-30: LISTA BLANCA. El master de PHP-FPM corre como root y abre
+                // rutas como access.log/slowlog/prefix, y PHP acepta auto_append_file,
+                // include_path o sendmail_path: del otro nodo solo se copian los ajustes del
+                // gestor de procesos y los límites que permite HostingPhpSettingsService,
+                // con su misma validación. El resto se queda con los valores por defecto.
+                $fpmAllowed = [
+                    'pm'                        => '/^(static|dynamic|ondemand)$/',
+                    'pm.max_children'           => '/^\d{1,5}$/',
+                    'pm.start_servers'          => '/^\d{1,5}$/',
+                    'pm.min_spare_servers'      => '/^\d{1,5}$/',
+                    'pm.max_spare_servers'      => '/^\d{1,5}$/',
+                    'pm.max_requests'           => '/^\d{1,8}$/',
+                    'pm.process_idle_timeout'   => '/^\d{1,6}[smhd]?$/',
+                    'request_terminate_timeout' => '/^\d{1,6}[smhd]?$/',
+                ];
+                $receivedCount = count((array)$fpmConfig) + count((array)$phpConfig);
+                $cleanFpm = [];
+                foreach ((array)$fpmConfig as $k => $v) {
+                    $v = is_scalar($v) ? trim((string)$v) : '';
+                    if (is_string($k) && isset($fpmAllowed[$k]) && preg_match($fpmAllowed[$k], $v)) {
+                        $cleanFpm[$k] = $v;
                     }
-                    return $r;
-                };
-                $fpmConfig = $cleanCfg($fpmConfig);
-                $phpConfig = $cleanCfg($phpConfig);
-                // Estas directivas fijan el aislamiento del hosting: no se aceptan del otro nodo
-                foreach (['user', 'group', 'listen', 'listen.owner', 'listen.group', 'listen.mode', 'chroot', 'chdir'] as $locked) {
-                    unset($fpmConfig[$locked]);
                 }
-                foreach (['open_basedir', 'disable_functions', 'sys_temp_dir', 'upload_tmp_dir', 'session.save_path', 'auto_prepend_file', 'extension', 'zend_extension'] as $locked) {
-                    unset($phpConfig[$locked]);
+                $phpSubset = [];
+                foreach ((array)$phpConfig as $k => $v) {
+                    if (is_string($k) && isset(\MuseDockPanel\Services\HostingPhpSettingsService::ALLOWED[$k]) && is_scalar($v)) {
+                        $phpSubset[$k] = (string)$v;
+                    }
+                }
+                [$cleanPhp] = \MuseDockPanel\Services\HostingPhpSettingsService::validate($phpSubset);
+                $fpmConfig = $cleanFpm;
+                $phpConfig = $cleanPhp;
+                $ignoredCount = $receivedCount - count($fpmConfig) - count($phpConfig);
+                if ($ignoredCount > 0) {
+                    FederationMigrationService::log($migrationId, 'finalize', 'info',
+                        "Ajustes de PHP-FPM del origen no copiados (fuera de la lista blanca o no válidos): {$ignoredCount}");
                 }
 
                 // Apply FPM settings
@@ -702,10 +835,30 @@ class FederationApiController
         }
         if ($username !== '') {
             $rbUid = trim((string)shell_exec('id -u ' . escapeshellarg($username) . ' 2>/dev/null'));
-            if ($rbUid !== '' && (int)$rbUid < 1000) {
+            // Auditoría 2026-11-30: también el 1000 y cualquier usuario que no sea de hosting.
+            if (($rbUid !== '' && (int)$rbUid <= 1000) || SystemService::protectedSystemUserReason($username) !== null) {
+                http_response_code(403);
                 echo json_encode(['ok' => false, 'error' => 'Usuario del sistema protegido']);
                 return;
             }
+        }
+
+        // Auditoría 2026-11-30: rollback borra bases, carpeta y usuario. Solo se permite si ESTE nodo
+        // tiene registrado un prepare de esa migración para ese dominio y usuario. El re-clonado
+        // forzado (migration_id «reclone-<n>») borra el clon que dejó una migración anterior: vale
+        // el prepare de cualquier migración para ese mismo dominio y usuario. Sin registro: 409 sin tocar nada.
+        if (!$this->validMigrationId($migrationId) || $username === '') {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'migration_id y username son obligatorios']);
+            return;
+        }
+        $isReclone = str_starts_with($migrationId, 'reclone-');
+        $acctOwner = Database::fetchOne('SELECT username FROM hosting_accounts WHERE domain = :d', ['d' => $domain]);
+        if (($acctOwner && (string)$acctOwner['username'] !== $username)
+            || !$this->hasPrepareRecord($migrationId, $domain, $username, $isReclone)) {
+            http_response_code(409);
+            echo json_encode(['ok' => false, 'error' => 'No hay un destino preparado por esta migración para ese dominio y usuario: no se borra nada']);
+            return;
         }
 
         FederationMigrationService::log($migrationId, 'rollback', 'info', "Rolling back destination: {$domain}");
@@ -852,12 +1005,48 @@ class FederationApiController
             return;
         }
 
+        // Auditoría 2026-11-30: datos del peer con formato estricto (se usan luego en ssh/rsync).
+        $sshHostOk = $sshHost === '' || (is_string($sshHost) && (filter_var($sshHost, FILTER_VALIDATE_IP)
+            || preg_match('/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i', $sshHost)));
+        if (!is_string($peerName) || !preg_match('/^[A-Za-z0-9._ ()-]{1,100}$/', $peerName)
+            || !is_string($peerApiUrl) || !filter_var($peerApiUrl, FILTER_VALIDATE_URL) || !str_starts_with($peerApiUrl, 'https://')
+            || !is_string($peerToken) || strlen($peerToken) > 512 || preg_match('/\s/', $peerToken)
+            || !$sshHostOk || $sshPort < 1 || $sshPort > 65535
+            || !is_string($sshUser) || !preg_match('/^[a-z_][a-z0-9_-]{0,31}$/i', $sshUser)
+            || !is_string($sshKeyPath) || !preg_match('#^/root/\.ssh/[A-Za-z0-9._-]+$#', $sshKeyPath) || str_contains($sshKeyPath, '..')
+            || !is_string($publicKey)) {
+            http_response_code(400);
+            echo json_encode(['ok' => false, 'error' => 'Datos del peer no válidos']);
+            return;
+        }
+
         // Check if auto-accept is enabled (default: no — requires manual approval)
         $autoAccept = Settings::get('federation_auto_accept_peers', '0') === '1';
 
         // Check if this peer is already registered
-        $existing = Database::fetchOne('SELECT id, status FROM federation_peers WHERE api_url = :url', ['url' => rtrim($peerApiUrl, '/')]);
-        // Mientras el admin no lo apruebe: ni clave SSH instalada ni token del cluster devuelto.
+        $existing = Database::fetchOne('SELECT id, status, metadata FROM federation_peers WHERE api_url = :url', ['url' => rtrim($peerApiUrl, '/')]);
+
+        // Auditoría 2026-11-30: un handshake solo puede actualizar el registro del peer que se
+        // autentica con SU token. Antes, quien tuviera el token local reescribía el auth_token y el
+        // ssh_host de cualquier peer ya aprobado con solo poner su api_url. Un registro pendiente de
+        // aprobación solo lo puede rehacer la misma IP que lo creó.
+        if ($existing) {
+            $callerPeerId = (int)($_REQUEST['_api_peer_id'] ?? 0);
+            $fromIp = \MuseDockPanel\Security\ClientIp::resolve();
+            $meta = is_array($existing['metadata'] ?? null) ? $existing['metadata'] : (json_decode((string)($existing['metadata'] ?? ''), true) ?: []);
+            $samePeer = $callerPeerId > 0 && $callerPeerId === (int)$existing['id'];
+            $samePending = ($existing['status'] ?? '') === 'pending_approval'
+                && $fromIp !== '' && hash_equals((string)($meta['handshake_client_ip'] ?? ''), $fromIp);
+            if (!$samePeer && !$samePending) {
+                LogService::log('federation.handshake.rejected', $peerName,
+                    "Handshake rechazado: intenta reescribir el peer #{$existing['id']} ({$peerApiUrl}) sin su token (desde {$fromIp})");
+                http_response_code(409);
+                echo json_encode(['ok' => false, 'error' => 'Ese panel ya está registrado aquí. Para volver a emparejarlo, bórralo antes en este panel.']);
+                return;
+            }
+        }
+
+        // Mientras el admin no lo apruebe: ni clave SSH instalada.
         $isPending = !$autoAccept && (!$existing || ($existing['status'] ?? '') === 'pending_approval');
         if ($existing) {
             // Update existing peer (already approved)
@@ -895,7 +1084,8 @@ class FederationApiController
                 'ssh_user'     => $sshUser,
                 'ssh_key_path' => $sshKeyPath,
                 'status'       => 'pending_approval',
-                'metadata'     => json_encode(['handshake_from' => $_SERVER['REMOTE_ADDR'] ?? '', 'handshake_at' => date('Y-m-d H:i:s')]),
+                'metadata'     => json_encode(['handshake_from' => $_SERVER['REMOTE_ADDR'] ?? '', 'handshake_at' => date('Y-m-d H:i:s'),
+                    'handshake_client_ip' => \MuseDockPanel\Security\ClientIp::resolve()]),
             ]);
             LogService::log('federation.handshake.pending', $peerName,
                 "Peer handshake received — pending admin approval (from: " . ($_SERVER['REMOTE_ADDR'] ?? '') . ")");
@@ -913,20 +1103,16 @@ class FederationApiController
         }
         $localPublicKey = file_exists($localKeyPath) ? trim(file_get_contents($localKeyPath)) : null;
 
-        // Return our local token for the remote peer to use when calling us
-        $localToken = '';
-        $rawToken = Settings::get('cluster_local_token', '');
-        if ($rawToken && !$isPending) {
-            $localToken = \MuseDockPanel\Services\ReplicationService::decryptPassword($rawToken);
-        }
-
+        // Auditoría 2026-11-30: ya NO se devuelve cluster_local_token (con él un peer federado era
+        // «nodo 0» en /api/cluster/action). Ningún cliente lo usaba (performHandshake ignora este
+        // campo): se deja vacío para que los paneles antiguos sigan leyendo la misma respuesta.
         echo json_encode([
             'ok' => true,
             'data' => [
                 'peer_id'         => $peerId,
                 'hostname'        => gethostname(),
                 'public_key'      => $localPublicKey,
-                'auth_token'      => $localToken, // so they can call our API
+                'auth_token'      => '',
             ],
         ]);
     }

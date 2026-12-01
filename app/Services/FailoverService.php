@@ -1191,25 +1191,233 @@ class FailoverService
     // ─── Caddy port switching ─────────────────────────────────
     // ═══════════════════════════════════════════════════════════
 
+    // Auditoría 2026-11-30: antes se escribía el fichero de abajo y se hacía
+    // `systemctl reload caddy`. Ningún Caddyfile lee ese fichero, así que el reload NO
+    // cambiaba el puerto: solo sustituía la config entera por el Caddyfile y en pleno
+    // relevo se perdían las rutas de runtime (hostings, tenants, alias) durante minutos.
+    // Ahora el cambio es en caliente por la API y toca SOLO la clave
+    // apps/http/servers/<srv>/listen (lectura previa + If-Match con su ETag), con foto de
+    // rutas/hosts antes y después; si bajan, se deshace ese PATCH. Nunca recarga Caddy.
+    // El fichero se mantiene como marca de estado ("Caddy está en el puerto de reserva"):
+    // restoreCaddyPort solo actúa si existe. Un arranque posterior usa el autosave
+    // (--resume), que ya lleva el listen cambiado, así que sigue siendo coherente. Un
+    // `caddy reload` desde el Caddyfile devolvería el :443 (el Caddyfile no conoce el
+    // override): no recargues Caddy durante un relevo.
+    private const CADDY_PORT_OVERRIDE_FILE = '/etc/caddy/failover-port-override';
+
     private static function switchCaddyPort(array $c): array
     {
-        $log = [];
-        $backupPort = $c['failover_caddy_backup_port'] ?: '8443';
-        file_put_contents('/etc/caddy/failover-port-override', $backupPort);
-        exec("systemctl reload caddy 2>&1", $out, $code);
-        $log[] = $code === 0 ? "Caddy → port {$backupPort}" : "WARNING: Caddy reload: " . implode(' ', $out);
+        $normalPort = (int)($c['failover_caddy_normal_port'] ?: 443) ?: 443;
+        $backupPort = (int)($c['failover_caddy_backup_port'] ?: 8443) ?: 8443;
+        @file_put_contents(self::CADDY_PORT_OVERRIDE_FILE, (string)$backupPort);
+        $r = self::caddySwitchListenPort($normalPort, $backupPort, false);
+        $log = $r['log'];
+        $log[] = $r['ok']
+            ? "Caddy → port {$backupPort} (en caliente por la API, rutas intactas)"
+            : "WARNING: Caddy no cambió de puerto; sigue en :{$normalPort}";
         return $log;
     }
 
     private static function restoreCaddyPort(array $c): array
     {
         $log = [];
-        if (file_exists('/etc/caddy/failover-port-override')) {
-            unlink('/etc/caddy/failover-port-override');
-            exec("systemctl reload caddy 2>&1", $out, $code);
-            $log[] = $code === 0 ? "Caddy restored to :443" : "WARNING: Caddy reload: " . implode(' ', $out);
+        if (!file_exists(self::CADDY_PORT_OVERRIDE_FILE)) {
+            return $log;
+        }
+        $normalPort = (int)($c['failover_caddy_normal_port'] ?: 443) ?: 443;
+        $backupPort = (int)($c['failover_caddy_backup_port'] ?: 8443) ?: 8443;
+        // Si la entrada alternativa (IngressService) usa ese mismo puerto, el servidor
+        // debe seguir escuchando en él: se añade el normal sin quitar el de reserva.
+        $keepBackup = false;
+        try {
+            $ing = IngressService::config();
+            $keepBackup = !empty($ing['enabled']) && (int)$ing['port'] === $backupPort;
+        } catch (\Throwable) {
+        }
+        $r = self::caddySwitchListenPort($backupPort, $normalPort, $keepBackup);
+        $log = $r['log'];
+        if ($r['ok']) {
+            @unlink(self::CADDY_PORT_OVERRIDE_FILE);
+            $log[] = "Caddy restored to :{$normalPort} (en caliente por la API, rutas intactas)";
+        } else {
+            $log[] = "WARNING: Caddy no volvió a :{$normalPort}; se deja " . self::CADDY_PORT_OVERRIDE_FILE . " para reintentar";
         }
         return $log;
+    }
+
+    private static function caddyApiUrl(): string
+    {
+        try {
+            $cfg = require PANEL_ROOT . '/config/panel.php';
+            return rtrim((string)($cfg['caddy']['api_url'] ?? 'http://localhost:2019'), '/');
+        } catch (\Throwable) {
+            return 'http://localhost:2019';
+        }
+    }
+
+    /** Llamada a la API de Caddy: ['code' => int, 'body' => string, 'etag' => string]. */
+    private static function caddyApiCall(string $method, string $path, mixed $body = null, string $ifMatch = ''): array
+    {
+        $etag = '';
+        $ch = curl_init(self::caddyApiUrl() . $path);
+        $headers = ['Content-Type: application/json'];
+        if ($ifMatch !== '') {
+            $headers[] = 'If-Match: ' . $ifMatch;
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_CUSTOMREQUEST  => $method,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => 30,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_HTTPHEADER     => $headers,
+            CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$etag): int {
+                if (stripos($line, 'etag:') === 0) {
+                    $etag = trim(substr($line, 5));
+                }
+                return strlen($line);
+            },
+        ]);
+        if ($body !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body, JSON_UNESCAPED_SLASHES));
+        }
+        $out = (string)curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        return ['code' => $code, 'body' => $out, 'etag' => $etag];
+    }
+
+    /** Foto de apps/http/servers: nº total de rutas y conjunto de hosts (null si no se pudo leer). */
+    private static function caddyRouteSnapshot(): ?array
+    {
+        $r = self::caddyApiCall('GET', '/config/apps/http/servers');
+        $servers = $r['code'] === 200 ? json_decode($r['body'], true) : null;
+        if (!is_array($servers)) {
+            return null;
+        }
+        $routes = 0;
+        $hosts = [];
+        foreach ($servers as $name => $srv) {
+            foreach ((is_array($srv) ? (array)($srv['routes'] ?? []) : []) as $route) {
+                $routes++;
+                foreach ((array)($route['match'] ?? []) as $m) {
+                    foreach ((array)($m['host'] ?? []) as $h) {
+                        if (is_string($h) && $h !== '') {
+                            $hosts[$h] = true;
+                        }
+                    }
+                }
+            }
+        }
+        ksort($hosts);
+        return ['servers' => $servers, 'routes' => $routes, 'hosts' => array_keys($hosts)];
+    }
+
+    private static function listenEntryPort(string $entry): ?int
+    {
+        return preg_match('/:(\d+)$/', $entry, $m) ? (int)$m[1] : null;
+    }
+
+    /**
+     * Cambia en caliente el puerto de escucha del servidor web de Caddy (fromPort → toPort)
+     * tocando SOLO /config/apps/http/servers/<srv>/listen. Con $keepFrom se añade toPort
+     * sin quitar fromPort. Devuelve ['ok' => bool, 'log' => string[]].
+     */
+    private static function caddySwitchListenPort(int $fromPort, int $toPort, bool $keepFrom): array
+    {
+        $log = [];
+        $before = self::caddyRouteSnapshot();
+        if ($before === null) {
+            return ['ok' => false, 'log' => ['ERROR: no se pudo leer la config de Caddy; no se toca el puerto']];
+        }
+
+        // Servidor web: el que escucha en fromPort (preferente srv0); si ya escucha en
+        // toPort y no en fromPort, no hay nada que hacer.
+        $server = null;
+        $already = null;
+        foreach ($before['servers'] as $name => $srv) {
+            $ports = array_map(static fn($l) => self::listenEntryPort((string)$l), (array)($srv['listen'] ?? []));
+            if (in_array($fromPort, $ports, true)) {
+                if ($server === null || $name === 'srv0') {
+                    $server = (string)$name;
+                }
+            } elseif (in_array($toPort, $ports, true) && ($already === null || $name === 'srv0')) {
+                $already = (string)$name;
+            }
+        }
+        if ($server === null) {
+            return $already !== null
+                ? ['ok' => true, 'log' => ["Caddy ({$already}) ya escucha en :{$toPort}"]]
+                : ['ok' => false, 'log' => ["ERROR: ningún servidor de Caddy escucha en :{$fromPort}"]];
+        }
+        foreach ($before['servers'] as $name => $srv) {
+            if ((string)$name === $server) {
+                continue;
+            }
+            foreach ((array)($srv['listen'] ?? []) as $l) {
+                if (self::listenEntryPort((string)$l) === $toPort) {
+                    return ['ok' => false, 'log' => ["ERROR: :{$toPort} ya lo usa el servidor {$name} de Caddy; no se toca el puerto"]];
+                }
+            }
+        }
+
+        $path = "/config/apps/http/servers/{$server}/listen";
+        $oldListen = null;
+        $newListen = null;
+        $written = false;
+        for ($try = 0; $try < 3 && !$written; $try++) {
+            $g = self::caddyApiCall('GET', $path);
+            $oldListen = $g['code'] === 200 ? json_decode($g['body'], true) : null;
+            if (!is_array($oldListen)) {
+                return ['ok' => false, 'log' => ["ERROR: no se pudo leer {$path} (HTTP {$g['code']})"]];
+            }
+            $newListen = [];
+            foreach ($oldListen as $l) {
+                $l = (string)$l;
+                if (self::listenEntryPort($l) === $fromPort) {
+                    if ($keepFrom) {
+                        $newListen[] = $l;
+                    }
+                    $newListen[] = (string)preg_replace('/:\d+$/', ':' . $toPort, $l);
+                } else {
+                    $newListen[] = $l;
+                }
+            }
+            $newListen = array_values(array_unique($newListen));
+            if ($newListen === $oldListen) {
+                return ['ok' => true, 'log' => ["Caddy ({$server}) ya escucha en :{$toPort}"]];
+            }
+            $p = self::caddyApiCall('PATCH', $path, $newListen, $g['etag']);
+            if ($p['code'] === 412) {
+                $log[] = "Caddy: {$path} cambió entre lectura y escritura; se relee";
+                continue;
+            }
+            if ($p['code'] < 200 || $p['code'] >= 300) {
+                return ['ok' => false, 'log' => array_merge($log, ["ERROR: PATCH {$path} → HTTP {$p['code']}: " . trim($p['body'])])];
+            }
+            $written = true;
+        }
+        if (!$written) {
+            return ['ok' => false, 'log' => array_merge($log, ["ERROR: {$path} cambiaba sin parar; no se tocó"])];
+        }
+
+        // Verificación: listen aplicado y ninguna ruta ni host perdido.
+        $after = self::caddyRouteSnapshot();
+        $chk = self::caddyApiCall('GET', $path);
+        $applied = $chk['code'] === 200 && json_decode($chk['body'], true) === $newListen;
+        $lost = $after === null ? ['(config ilegible)'] : array_values(array_diff($before['hosts'], $after['hosts']));
+        $fewer = $after === null || $after['routes'] < $before['routes'];
+        if (!$applied || $lost || $fewer) {
+            $rv = self::caddyApiCall('PATCH', $path, $oldListen);
+            $msg = "ERROR: tras cambiar {$path} " . (!$applied ? 'no quedó aplicado' : 'faltaban rutas/hosts ('
+                . ($after['routes'] ?? '?') . "/{$before['routes']} rutas; perdidos: " . implode(', ', array_slice($lost, 0, 10)) . ')')
+                . '; revertido el listen → HTTP ' . $rv['code'];
+            LogService::log('failover.caddy_port', 'reverted', $msg);
+            return ['ok' => false, 'log' => array_merge($log, [$msg])];
+        }
+        LogService::log('failover.caddy_port', 'switched',
+            "{$server}: " . json_encode($oldListen) . ' → ' . json_encode($newListen)
+            . " ({$after['routes']} rutas, " . count($after['hosts']) . ' hosts)');
+        return ['ok' => true, 'log' => array_merge($log, ["Caddy {$server}: listen " . implode(',', $oldListen) . ' → ' . implode(',', $newListen)])];
     }
 
     // ═══════════════════════════════════════════════════════════

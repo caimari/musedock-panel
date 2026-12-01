@@ -477,7 +477,8 @@
         .then(data => {
             btn.disabled = false;
             if (data.ok) {
-                btn.innerHTML = '<i class="bi bi-broadcast me-1"></i>' + data.display;
+                // Auditoría 2026-11-30: data.display viene del servidor; escapado.
+                btn.innerHTML = '<i class="bi bi-broadcast me-1"></i>' + window.panelEsc(data.display);
                 btn.classList.remove('btn-outline-light', 'btn-outline-danger');
                 btn.classList.add('btn-outline-success');
             } else {
@@ -567,7 +568,8 @@
                 document.getElementById('rc-config-text').value = data.config;
                 document.getElementById('rc-result').style.display = 'block';
             } else {
-                SwalDark.fire('Error', data.error || 'Error al generar configuracion', 'error');
+                // Auditoría 2026-11-30: el 2.º argumento posicional de fire() es html; se escapa el error.
+                SwalDark.fire('Error', window.panelEsc(data.error || 'Error al generar configuracion'), 'error');
             }
         })
         .catch(() => SwalDark.fire('Error', 'Error de conexion', 'error'));

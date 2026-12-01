@@ -27,20 +27,70 @@ class MfaService
 
     public static function verifyCode(string $secret, string $code, int $window = 1): bool
     {
+        return self::matchStep($secret, $code, $window) !== null;
+    }
+
+    /**
+     * Auditoría 2026-11-30: como verifyCode(), pero un código solo vale una vez por admin.
+     * Se guarda el último paso temporal (30 s) aceptado y se rechazan los pasos <= a él,
+     * así un código visto u oído no se puede reutilizar dentro de la ventana de ±30 s.
+     * Almacén: storage/state/mfa-step-<id> (0600), sin cambiar el esquema de la BD.
+     */
+    public static function verifyCodeOnce(int $adminId, string $secret, string $code, int $window = 1): bool
+    {
+        $step = self::matchStep($secret, $code, $window);
+        if ($step === null) {
+            return false;
+        }
+        if ($adminId <= 0) {
+            return true;
+        }
+
+        $dir = dirname(__DIR__, 2) . '/storage/state';
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0700, true);
+        }
+        $file = $dir . '/mfa-step-' . $adminId;
+        $fh = @fopen($file, 'c+');
+        if ($fh === false) {
+            // Sin almacén no se bloquea el acceso: se acepta como antes (verifyCode).
+            return true;
+        }
+        @chmod($file, 0600);
+        try {
+            flock($fh, LOCK_EX);
+            $last = (int)trim((string)stream_get_contents($fh));
+            if ($step <= $last) {
+                return false;
+            }
+            ftruncate($fh, 0);
+            rewind($fh);
+            fwrite($fh, (string)$step);
+            fflush($fh);
+            return true;
+        } finally {
+            flock($fh, LOCK_UN);
+            fclose($fh);
+        }
+    }
+
+    /** Paso temporal (time/30) cuyo código coincide, o null. */
+    private static function matchStep(string $secret, string $code, int $window): ?int
+    {
         $secret = strtoupper(trim($secret));
         $code = preg_replace('/\s+/', '', trim($code));
         if ($secret === '' || !preg_match('/^\d{6}$/', $code)) {
-            return false;
+            return null;
         }
 
         $slice = (int)floor(time() / 30);
         for ($i = -$window; $i <= $window; $i++) {
             $expected = self::totpAt($secret, $slice + $i);
             if (hash_equals($expected, $code)) {
-                return true;
+                return $slice + $i;
             }
         }
-        return false;
+        return null;
     }
 
     private static function totpAt(string $secret, int $timeSlice): string
