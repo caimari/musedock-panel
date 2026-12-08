@@ -216,6 +216,7 @@ foreach ([
     'Bloqueos Cloudflare' => static fn() => \MuseDockPanel\Services\FailoverService::pullCfGuardFromPeers(),
     'Servicios' => static fn() => implode(' | ', \MuseDockPanel\Services\ClusterGuardService::ensureServices()),
     'lsyncd' => static fn() => \MuseDockPanel\Services\FileSyncService::ensureLsyncdInstalled(),
+    'Cola de inotify' => static fn() => \MuseDockPanel\Services\FileSyncService::ensureInotifyLimits(),
     'Copia de ficheros' => static fn() => \MuseDockPanel\Services\ClusterService::ensureFileSyncTowardSlaves(),
 ] as $guardName => $guardFn) {
     try {

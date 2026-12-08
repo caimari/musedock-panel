@@ -1699,6 +1699,50 @@ class FileSyncService
         return 'lsyncd no estaba instalado: instalándolo en segundo plano' . ($isSlave ? ' (queda parado: en un slave solo arranca si el nodo pasa a mandar)' : '');
     }
 
+    /** Cola de avisos de inotify con la que lsyncd no se desborda en un servidor con muchas webs. */
+    public const INOTIFY_QUEUE_TARGET = 1048576;
+
+    public static function inotifyQueueLimit(): int
+    {
+        return (int)trim((string)@file_get_contents('/proc/sys/fs/inotify/max_queued_events'));
+    }
+
+    /**
+     * Guardián (cada pasada del worker, como root): donde haya lsyncd, la cola de inotify a 1048576.
+     * Con la de fábrica (16384) se desborda, lsyncd se reinicia y recopia todo /var/www/vhosts cada pocos minutos.
+     * Persistente en /etc/sysctl.d/90-lsyncd.conf. Idempotente: no hace nada si ya está igual o por encima.
+     */
+    public static function ensureInotifyLimits(): string
+    {
+        if (!self::isLsyncdInstalled() || !ClusterGuardService::filesyncWanted()) {
+            return '';
+        }
+        if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+            return '';
+        }
+        $current = self::inotifyQueueLimit();
+        if ($current <= 0 || $current >= self::INOTIFY_QUEUE_TARGET) {
+            return '';
+        }
+        $conf = '/etc/sysctl.d/90-lsyncd.conf';
+        $line = 'fs.inotify.max_queued_events = ' . self::INOTIFY_QUEUE_TARGET;
+        $old = is_file($conf) ? (string)file_get_contents($conf) : '';
+        $new = preg_match('/^\s*fs\.inotify\.max_queued_events\s*=.*$/m', $old)
+            ? preg_replace('/^\s*fs\.inotify\.max_queued_events\s*=.*$/m', $line, $old)
+            : rtrim("# MuseDock: cola de inotify para lsyncd\n" . $old) . "\n" . $line . "\n";
+        if (@file_put_contents($conf, $new) === false) {
+            return "no se pudo escribir {$conf}";
+        }
+        shell_exec('sysctl -q -p ' . escapeshellarg($conf) . ' 2>&1');
+        $now = self::inotifyQueueLimit();
+        LogService::log('filesync', 'inotify-limit', "Cola de inotify {$current} → {$now} para lsyncd");
+        // lsyncd ya arrancado conserva la cola vieja: hay que reiniciarlo para que use la nueva
+        if (trim((string)shell_exec('systemctl is-active lsyncd 2>/dev/null')) === 'active') {
+            shell_exec('systemctl restart lsyncd 2>&1');
+        }
+        return "cola de avisos de cambios {$current} → {$now} (lsyncd reiniciado)";
+    }
+
     public static function installLsyncd(): array
     {
         $output = shell_exec('apt-get update -qq 2>&1 && apt-get install -y -qq lsyncd 2>&1');
@@ -1804,6 +1848,17 @@ class FileSyncService
             $health = 'critical';
             $issues[] = 'Cola/RAM de lsyncd en nivel crítico';
         }
+        // Desbordes de la cola de inotify: cada uno hace que lsyncd vuelva a recorrer y copiar todo el árbol
+        // (mortadelo, 2026-12-05: 132 al día con la cola de fábrica de 16384 → un núcleo al 100 % sin parar)
+        $overflows = 0;
+        if (file_exists($logPath)) {
+            $overflows = (int)trim((string)shell_exec('tail -c 50000000 ' . escapeshellarg($logPath) . " 2>/dev/null | grep -a -c 'OVERFLOW in event queue'"));
+        }
+        if ($overflows > 0) {
+            $health = $health === 'critical' ? 'critical' : 'warning';
+            $issues[] = "La cola de avisos de cambios se ha desbordado {$overflows} vez/veces hace poco: lsyncd vuelve a copiarlo todo cada vez"
+                . ' (límite actual ' . self::inotifyQueueLimit() . '; el panel lo sube solo a ' . self::INOTIFY_QUEUE_TARGET . ')';
+        }
         if ($syncMode !== 'lsyncd') {
             $issues[] = 'El modo actual de sync no es lsyncd (está en ' . $syncMode . ')';
         }
@@ -1822,6 +1877,8 @@ class FileSyncService
             'rss_mb'    => $rssMb,
             'active_events' => $activeEvents,
             'log_size_mb' => $logSizeMb,
+            'inotify_overflows' => $overflows,
+            'inotify_queue_limit' => self::inotifyQueueLimit(),
             'status_size_mb' => $statusSizeMb,
             'recent_errors' => $recentErrors,
             'connection_refused_recent' => $connectionRefusedRecent,

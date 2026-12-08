@@ -167,14 +167,20 @@ class CfGuardService
 
     public static function isExcluded(string $name): bool
     {
-        foreach (array_merge(self::excluded(), self::cmsManaged()) as $ex) {
+        foreach (self::excluded() as $ex) {
             if ($name === $ex || str_ends_with($name, '.' . $ex)) {
                 return true;
             }
         }
+        // De un CMS con escudo propio activo solo se apartan los nombres EXACTOS que ese escudo vigila: el resto del
+        // dominio (dav.musedock.com, servicios que no son webs del CMS) sigue protegido por el panel.
+        self::cmsManaged();
 
-        return false;
+        return isset(self::$cmsGuarded[strtolower($name)]);
     }
+
+    /** @var array<string,true> nombres que vigila el escudo propio de algún CMS activo */
+    private static array $cmsGuarded = [];
 
     /** ¿Puede actuar este panel? Solo el que manda (no un slave, no aislado). */
     public static function isActive(): bool
@@ -265,12 +271,56 @@ class CfGuardService
         $cache = [];
         foreach (Database::fetchAll("SELECT domain, home_dir FROM hosting_accounts WHERE status <> 'deleted'") as $a) {
             $home = rtrim((string) $a['home_dir'], '/');
-            if ($home !== '' && @is_file($home . '/httpdocs/core/Services/EdgeGuard/EdgeGuard.php')) {
+            if ($home !== '' && @is_file($home . '/httpdocs/core/Services/EdgeGuard/EdgeGuard.php')
+                && ($names = self::cmsGuardNames($home . '/httpdocs')) !== null) {
                 $cache[] = strtolower((string) $a['domain']);
+                foreach ($names as $n) {
+                    self::$cmsGuarded[strtolower($n)] = true;
+                }
             }
         }
 
         return $cache;
+    }
+
+    /**
+     * Nombres que vigila el escudo propio de ese CMS, o null si no funciona de verdad (sin informe de su sonda en la última hora).
+     * Tener el código no basta: muselayer.com lo tenía sin sonda conectada (0 observaciones) y, como el panel se
+     * apartaba, se quedó sin protección en el bloqueo del 2026-12-06. Si no se puede comprobar, el panel la protege.
+     */
+    private static function cmsGuardNames(string $root): ?array
+    {
+        $env = @file_get_contents($root . '/.env');
+        if (!is_string($env) || $env === '') {
+            return null;
+        }
+        $v = [];
+        foreach (preg_split('/\R/', $env) as $line) {
+            if (preg_match('/^\s*(DB_[A-Z_]+)\s*=\s*"?([^"#\r\n]*)"?/', $line, $m)) {
+                $v[$m[1]] = trim($m[2]);
+            }
+        }
+        $driver = strtolower($v['DB_DRIVER'] ?? $v['DB_CONNECTION'] ?? 'mysql');
+        $name = $v['DB_NAME'] ?? $v['DB_DATABASE'] ?? '';
+        $user = $v['DB_USER'] ?? $v['DB_USERNAME'] ?? '';
+        $pass = $v['DB_PASS'] ?? $v['DB_PASSWORD'] ?? '';
+        $host = $v['DB_HOST'] ?? 'localhost';
+        if ($name === '' || $user === '') {
+            return null;
+        }
+        try {
+            $dsn = str_starts_with($driver, 'pg')
+                ? sprintf('pgsql:host=%s;port=%s;dbname=%s', $host, $v['DB_PORT'] ?? '5432', $name)
+                : sprintf('mysql:host=%s;port=%s;dbname=%s', $host, $v['DB_PORT'] ?? '3306', $name);
+            $pdo = new \PDO($dsn, $user, $pass, [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION, \PDO::ATTR_TIMEOUT => 3]);
+            $last = $pdo->query('SELECT MAX(created_at) FROM edge_guard_observations')->fetchColumn();
+            if (!$last || strtotime((string) $last) < time() - 3600) {
+                return null;   // escudo sin sonda viva: lo protege el panel
+            }
+            return array_values(array_filter(array_map('strval', $pdo->query('SELECT name FROM edge_guard_records')->fetchAll(\PDO::FETCH_COLUMN))));
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     /** Nombres que sirve el panel: dominio de cada cuenta, dominios extra, subdominios y alias (con www). */

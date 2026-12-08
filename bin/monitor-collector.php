@@ -1894,46 +1894,13 @@ $duLockFile = '/tmp/musedock-du-lastrun';
 $duLastRun = file_exists($duLockFile) ? (int)file_get_contents($duLockFile) : 0;
 $duInterval = (int) Settings::get('monitor_disk_scan_interval_seconds', '1200'); // default: 20 minutes
 $duInterval = max(300, min(86400, $duInterval)); // clamp: 5 min .. 24 h
-$duRunMs = (int) Settings::get('monitor_du_run_ms', '10');
-$duPauseMs = (int) Settings::get('monitor_du_pause_ms', '30'); // default duty cycle: 25%
-$duRunMs = max(1, min(1000, $duRunMs));
-$duPauseMs = max(1, min(5000, $duPauseMs));
-
 if ((time() - $duLastRun) >= $duInterval) {
-    try {
-        $accounts = Database::fetchAll("SELECT id, home_dir FROM hosting_accounts WHERE status = 'active'");
-        $homeDirs = array_filter(array_column($accounts, 'home_dir'), fn($d) => is_dir($d));
-        if (!empty($homeDirs)) {
-            $cmd = sprintf(
-                'DU_THROTTLE_RUN_MS=%d DU_THROTTLE_PAUSE_MS=%d /opt/musedock-panel/bin/du-throttled -sm %s 2>/dev/null',
-                $duRunMs,
-                $duPauseMs,
-                implode(' ', array_map('escapeshellarg', $homeDirs))
-            );
-            $output = shell_exec($cmd) ?: '';
-            $diskMap = [];
-            foreach (explode("\n", trim($output)) as $line) {
-                if (preg_match('/^(\d+)\s+(.+)$/', $line, $m)) {
-                    $diskMap[rtrim($m[2], '/')] = (int)$m[1];
-                }
-            }
-            $updated = 0;
-            foreach ($accounts as $acc) {
-                $key = rtrim($acc['home_dir'], '/');
-                $mb = $diskMap[$key] ?? null;
-                if ($mb !== null) {
-                    Database::query("UPDATE hosting_accounts SET disk_used_mb = :mb WHERE id = :id", ['mb' => $mb, 'id' => $acc['id']]);
-                    $updated++;
-                }
-            }
-            if ($updated > 0) {
-                logMsg("Disk usage updated for {$updated} accounts.");
-            }
-        }
-        file_put_contents($duLockFile, time());
-    } catch (\Throwable $e) {
-        logMsg("ERROR updating disk usage: " . $e->getMessage());
-    }
+    // En segundo plano y con su propio cerrojo: un du lento ya no bloquea el colector
+    // (2026-12-06: 5,5 min dentro del colector → sin medidas y falso aviso «Parada detectada»)
+    file_put_contents($duLockFile, time());
+    shell_exec('nohup /usr/bin/php ' . escapeshellarg(PANEL_ROOT . '/bin/disk-usage-scan.php')
+        . ' >> ' . escapeshellarg(PANEL_ROOT . '/storage/logs/disk-usage-scan.log') . ' 2>&1 &');
+    logMsg('Disk usage: scan launched in background (bin/disk-usage-scan.php).');
 } else {
     logMsg("Disk usage: skipped (next in " . ($duInterval - (time() - $duLastRun)) . "s)");
 }
