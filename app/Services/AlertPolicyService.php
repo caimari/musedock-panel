@@ -40,6 +40,7 @@ class AlertPolicyService
         'system_changes'     => ['Cambios del sistema (posible intruso)', 'Algo nuevo o cambiado donde se instalan apps o se esconde un intruso: carpetas de /opt, /srv, /var/www y /etc, servicios, tareas programadas, /usr/local/bin, claves SSH, ejecutables en /tmp. Se avisa una vez de cada cosa. Mejor no silenciarlo: ignora rutas concretas abajo.'],
         'license'            => ['Licencia del portal', 'La licencia del portal de clientes caduca pronto (14, 7, 3 y 1 días), entra en periodo de gracia o caduca. Una vez por etapa.'],
         'filesync_unsynced'  => ['Carpetas sin copia al relevo', 'En el master: una carpeta de app en /opt o /srv que no se copia al servidor de relevo ni está marcada como propia de la máquina (avisa solo cuando cambia la lista).'],
+        'uid_drift'          => ['UID de hostings distintos entre servidores', 'En el master: un usuario de hosting tiene un UID distinto en un nodo, o un usuario local del nodo ocupa la banda de hosting (20000-59999). Hace que lsyncd reenvíe los mismos ficheros sin parar. Avisa solo cuando cambia la lista.'],
         'cert'               => ['Certificados', 'Una web sin certificado válido o que no se ha renovado (con proxy en strict, error 526).'],
         'php_patch'          => ['PHP sin parchear', 'La versión de PHP de este servidor está por detrás de la corregida (fallos de seguridad críticos), o hay procesos que siguen con el PHP viejo en memoria tras actualizar. Mejor no silenciarlo.'],
         'cf_proxy'           => ['Bloqueos de Cloudflare', 'Se quita o se vuelve a poner la nube naranja de dominios porque sus IPs de Cloudflare están bloqueadas por operadoras (p. ej. durante el fútbol), y el principio y fin de cada bloqueo.'],
@@ -121,6 +122,8 @@ class AlertPolicyService
             'Pulsa "Renovar ahora" en Ajustes → Portal Clientes. Si la licencia está ligada a otro servidor, transfiérela en el servidor de licencias y pulsa "Activar en este servidor". Si ha caducado de verdad, hay que alargarla en el servidor de licencias o con tu proveedor.'],
         'filesync_unsynced' => ['En el servidor principal hay una carpeta de aplicación (en /opt o /srv) que no se copia al servidor de relevo. Si el principal cae, esa app no estaría en el otro.',
             'Si la app debe seguir funcionando tras un relevo, añádela a la copia (sync-add o MCP filesync_extra_paths) y guarda su base de datos en una base replicada. Si es solo de esta máquina, márcala como propia (sync-local) y no se volverá a avisar.'],
+        'uid_drift' => ['Un usuario de hosting tiene un número (UID) distinto en el servidor de relevo que en este, o un usuario local del relevo ocupa los números reservados a hostings (20000-59999).',
+            'Con UID distintos, lsyncd reenvía los mismos ficheros en cada ciclo (CPU al 99 % y logs enormes) y en un relevo los dueños numéricos no coincidirían. Arréglalo igualando el UID en el nodo (con la copia de ficheros parada y las ACL guardadas antes) o, si es un usuario local del nodo, muévelo fuera de la banda 20000-59999. MCP cluster_drift lista las diferencias.'],
     ];
 
     /** Pie del correo: qué significa, qué hacer y cómo silenciarlo. '' si el tipo no tiene explicación. */

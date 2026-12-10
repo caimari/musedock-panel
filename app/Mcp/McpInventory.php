@@ -386,7 +386,31 @@ final class McpInventory
             $depth = max(0, $depth + substr_count($t, '{') - substr_count($t, '}'));
         }
 
+        // UID de los usuarios de hosting de este servidor y usuarios locales de la banda
+        // de hosting (20000-59999): sirve a ClusterDriftService para detectar UID distintos
+        // entre master y nodo (las ACL se guardan ordenadas por UID: UID distintos hacen que
+        // lsyncd/rsync -A reenvíen los mismos ficheros sin parar).
+        $hostingUids = [];
+        $bandUsers = [];
+        try {
+            foreach (Database::fetchAll("SELECT username FROM hosting_accounts WHERE status != 'deleted'") as $r) {
+                $pw = function_exists('posix_getpwnam') ? @posix_getpwnam((string)$r['username']) : false;
+                if ($pw) {
+                    $hostingUids[(string)$r['username']] = (int)$pw['uid'];
+                }
+            }
+        } catch (\Throwable) {
+        }
+        foreach ((array)@file('/etc/passwd', FILE_IGNORE_NEW_LINES) as $line) {
+            $f = explode(':', (string)$line);
+            if (count($f) >= 3 && ctype_digit($f[2]) && (int)$f[2] >= \MuseDockPanel\Services\SystemService::HOSTING_UID_MIN && (int)$f[2] <= \MuseDockPanel\Services\SystemService::HOSTING_UID_MAX) {
+                $bandUsers[$f[0]] = (int)$f[2];
+            }
+        }
+
         return [
+            'hosting_uids' => $hostingUids,
+            'band_users' => $bandUsers,
             'panel_hostings' => count(array_unique(array_map(static fn($d) => preg_replace('/^www\./', '', $d), array_keys($managed)))),
             'caddyfile_sites' => array_values(array_filter($sites, static fn($s) => $s['kind'] !== 'panel')),
             'caddyfile_staged_sites' => $staged,

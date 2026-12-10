@@ -499,6 +499,15 @@ if (Settings::get('cluster_fenced', '0') !== '1' && time() - (int)@filemtime($wp
     } catch (\Throwable $e) {
         logMsg('Carpetas sin copia error: ' . $e->getMessage());
     }
+    // En el master: ¿algún usuario de hosting tiene otro UID en un nodo? (lsyncd reenviaría todo sin parar)
+    try {
+        $uidDiff = \MuseDockPanel\Services\ClusterDriftService::checkUidsAndAlert();
+        if ($uidDiff) {
+            logMsg('UID distintos entre servidores: ' . implode(' | ', $uidDiff));
+        }
+    } catch (\Throwable $e) {
+        logMsg('UID entre servidores error: ' . $e->getMessage());
+    }
 }
 
 // ─── Sesiones de PHP caducadas de los hostings (cada noche, en todos los nodos) ──

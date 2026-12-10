@@ -20,6 +20,22 @@ class ChangelogController
     {
         return [
             [
+                'version' => '1.0.418',
+                'date' => '2026-12-10',
+                'badge' => 'info',
+                'changes' => [
+                    'added' => [
+                        'Cluster → comparación master ↔ nodo (MCP cluster_drift): ahora compara el UID de cada usuario de hosting. Un mismo usuario con UID distinto en el master y en el nodo, o un usuario local del nodo dentro de la banda de hosting (20000-59999) que no existe en el master, se listan como diferencia a arreglar. El inventario (clone-inventory, sección sites) informa de hosting_uids y band_users.',
+                        'Nuevo aviso «UID de hostings distintos entre servidores» (uid_drift, Ajustes → Avisos): el master lo comprueba cada ~30 min con cluster-worker y avisa una vez por cada cambio de la lista, y otra cuando vuelven a coincidir. Se puede silenciar como los demás. Hasta que el nodo tenga este panel (1.0.418) no informa de sus UID y solo se ve una nota.',
+                        'Dominios (/domains): buscador, columnas ordenables (dominio, estado DNS, cuenta, cliente, estado, fecha) y paginación con opción «Todos»; los alias y subdominios se mueven con su dominio principal.',
+                    ],
+                    'fixed' => [
+                        'Copia de ficheros: lsyncd reenviaba los mismos ficheros cada ~15 s (CPU al 99 % durante días y 6-12 GB de log al día). Causa: usuarios de hosting con UID distinto en el master y en el nodo (musedockcomcalamar 1000 contra 1020, relaybuildcom, telehubtv, relayhopcom, bombersdepalmacom, layerdomainscom). Las ACL se guardan ordenadas por UID y rsync -A las veía distintas en cada ciclo. Se igualaron los UID/GID en el nodo y la CPU de lsyncd bajó del 99 % al 3 %. El panel asigna a los hostings nuevos el UID de la banda 20000-59999 en el master y lo reproduce en el nodo; si ya está ocupado allí, asigna otro y lo deja en el registro como system.uid_conflict, y el nuevo aviso lo hace visible.',
+                        'Bloqueos de Cloudflare (CF Guard): el escudo quitaba y volvía a poner el proxy naranja una y otra vez (14 cambios en una hora) con una línea de operadora inestable. Ahora hacen falta 5 fallos seguidos para bloquear una IP (antes 2) y solo se restaura cuando todos los caminos vistos en la ventana de restauración están vivos y limpios ahora, no solo el que queda tras caducar la sonda de otro.',
+                    ],
+                ],
+            ],
+            [
                 'version' => '1.0.414',
                 'date' => '2026-11-07',
                 'badge' => 'info',

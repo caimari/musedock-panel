@@ -2,6 +2,7 @@
 namespace MuseDockPanel\Services;
 
 use MuseDockPanel\Mcp\McpInventory;
+use MuseDockPanel\Settings;
 
 /**
  * Vigilante de diferencias master ↔ slave (genérico, para cualquier pareja).
@@ -155,6 +156,12 @@ final class ClusterDriftService
         }
         $checked[] = 'Caddyfile: ' . count($mw) . ' webs';
 
+        // ── UID de los usuarios de hosting ──
+        $uid = self::uidDiffs($m, $s);
+        array_push($diff, ...$uid['diff']);
+        array_push($notes, ...$uid['notes']);
+        array_push($checked, ...$uid['checked']);
+
         // ── PHP ──
         $mp = $m['runtime']['php'] ?? [];
         $sp = $s['runtime']['php'] ?? [];
@@ -209,5 +216,103 @@ final class ClusterDriftService
         $checked[] = 'paquetes relevantes (php, node, redis, postgresql, supervisor, imagemagick, ffmpeg…)';
 
         return ['missing_or_different' => $diff, 'only_on_node' => $extra, 'notes' => $notes, 'checked' => $checked];
+    }
+
+    /**
+     * UID de los usuarios de hosting: master contra nodo. Las ACL se guardan ordenadas por UID:
+     * si un mismo usuario tiene UID distinto en master y nodo, rsync -A (lsyncd) ve las ACL
+     * distintas en cada ciclo y reenvía los mismos ficheros sin parar (CPU al 99 %, logs de GB).
+     * Además, un usuario local del nodo en la banda de hosting (20000-59999) que no existe en
+     * el master hará chocar el próximo UID libre. Entrada: inventarios (basta la sección 'sites').
+     *
+     * @return array{diff: string[], notes: string[], checked: string[]}
+     */
+    public static function uidDiffs(array $m, array $s): array
+    {
+        $diff = [];
+        $notes = [];
+        $checked = [];
+        $mHu = (array)($m['sites']['hosting_uids'] ?? []);
+        $sHu = $s['sites']['hosting_uids'] ?? null;
+        if (!is_array($sHu)) {
+            $notes[] = 'UID: el nodo no informa de los UID de sus usuarios (panel anterior); actualízalo para poder comprobarlos.';
+            return ['diff' => $diff, 'notes' => $notes, 'checked' => $checked];
+        }
+        $bad = 0;
+        foreach ($mHu as $user => $uid) {
+            if (isset($sHu[$user]) && (int)$sHu[$user] !== (int)$uid) {
+                $diff[] = "UID distinto: '{$user}' es {$uid} en el master y {$sHu[$user]} en el nodo "
+                    . '(las ACL se ordenan por UID: lsyncd reenviará sus ficheros en cada ciclo).';
+                $bad++;
+            }
+        }
+        $mBand = (array)($m['sites']['band_users'] ?? []);
+        foreach ((array)($s['sites']['band_users'] ?? []) as $user => $uid) {
+            if (!isset($mBand[$user])) {
+                $diff[] = "Usuario '{$user}' (UID {$uid}) solo existe en el nodo y ocupa la banda de hosting "
+                    . '20000-59999: puede chocar con un hosting nuevo del master. Muévelo fuera de la banda.';
+                $bad++;
+            } elseif ((int)$mBand[$user] !== (int)$uid) {
+                $diff[] = "UID distinto en la banda de hosting: '{$user}' es {$mBand[$user]} en el master y {$uid} en el nodo.";
+                $bad++;
+            }
+        }
+        $checked[] = 'UID de hosting: ' . count($mHu) . ' usuarios' . ($bad ? " ({$bad} diferencias)" : ' (iguales)');
+        return ['diff' => $diff, 'notes' => $notes, 'checked' => $checked];
+    }
+
+    /**
+     * En el master (cada ~30 min, desde cluster-worker): avisa —una vez por cada cambio de la
+     * lista— de usuarios con UID distinto entre master y nodo web, o de usuarios locales del
+     * nodo en la banda de hosting. Devuelve las diferencias encontradas.
+     */
+    public static function checkUidsAndAlert(): array
+    {
+        if (Settings::get('cluster_role', '') !== 'master') {
+            return [];
+        }
+        $found = [];
+        $localOk = false;
+        $local = [];
+        try {
+            $local = McpInventory::build('sites', false);
+            $localOk = is_array($local['sites']['hosting_uids'] ?? null);
+        } catch (\Throwable) {
+        }
+        if (!$localOk) {
+            return [];
+        }
+        foreach (ClusterService::getWebNodes() as $node) {
+            try {
+                $r = ClusterService::callNode((int)$node['id'], 'POST', 'api/cluster/action', ['action' => 'clone-inventory', 'payload' => ['section' => 'sites']]);
+                $inv = $r['data']['inventory'] ?? null;
+                if (empty($r['ok']) || !is_array($inv)) {
+                    continue; // nodo sin respuesta: de eso ya avisa node_down
+                }
+                $name = (string)($node['name'] ?? ('nodo ' . $node['id']));
+                foreach (self::uidDiffs($local, $inv)['diff'] as $line) {
+                    $found[] = "{$name}: {$line}";
+                }
+            } catch (\Throwable) {
+            }
+        }
+        sort($found);
+        $hash = $found ? md5(implode("\n", $found)) : '';
+        if ($hash === Settings::get('uid_drift_hash', '')) {
+            return $found;
+        }
+        Settings::set('uid_drift_hash', $hash);
+        $host = trim((string)gethostname());
+        if (!$found) {
+            NotificationService::send("UID de los hostings otra vez iguales en {$host}", "Los UID de los usuarios de hosting vuelven a coincidir entre este servidor y sus nodos.", 'uid_drift');
+            return $found;
+        }
+        $msg = "Los usuarios de hosting de {$host} y los de sus nodos no tienen los mismos números (UID):\n\n  - "
+            . implode("\n  - ", $found) . "\n\n"
+            . "Por qué importa: las ACL de los ficheros se guardan ordenadas por UID. Con UID distintos, lsyncd cree que cada fichero cambia en cada ciclo y lo reenvía sin parar (CPU al 99 %, logs de GB al día). "
+            . "Y en un relevo, los dueños numéricos de los ficheros no coincidirían.\n"
+            . "Se avisa una vez por cada cambio de la lista.";
+        NotificationService::send("UID de hostings distintos entre servidores en {$host}", $msg, 'uid_drift');
+        return $found;
     }
 }
