@@ -3831,6 +3831,10 @@ p{color:#94a3b8;line-height:1.6;margin-bottom:0.5rem}
      */
     public static function restartLsyncd(): void
     {
+        // Solo el master envía ficheros: en un slave lsyncd debe seguir parado
+        if (!\MuseDockPanel\Services\FileSyncService::mayPushFiles()) {
+            return;
+        }
         shell_exec('systemctl restart lsyncd 2>&1');
     }
 

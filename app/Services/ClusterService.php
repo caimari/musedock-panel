@@ -2432,7 +2432,9 @@ class ClusterService
         }
         Settings::set('filesync_enabled', '1');
         $gen = FileSyncService::generateLsyncdConfig();
-        shell_exec('systemctl restart lsyncd 2>&1');
+        if (!empty($gen['ok'])) {
+            shell_exec('systemctl enable lsyncd 2>&1; systemctl restart lsyncd 2>&1');
+        }
         $running = trim((string)shell_exec('systemctl is-active lsyncd 2>/dev/null')) === 'active';
         $steps[] = $running ? 'lsyncd en marcha hacia el otro nodo (espejo en vivo)' : 'ERROR lsyncd no arrancó: ' . ($gen['error'] ?? '');
         LogService::log('cluster.failover', 'adopt-peer', "Copia de ficheros en vivo hacia {$peerIp}: " . implode('; ', $steps));
@@ -2935,6 +2937,10 @@ class ClusterService
         Settings::set('repl_role', 'slave');
         Settings::set('cluster_role', 'slave');
         Settings::set('cluster_demoted_at', (string)time());   // el vigilante de cambios del sistema lo usa (SystemWatchService)
+        try {
+            FileSyncService::ensureLsyncdForRole();   // pasa a slave: deja de enviar, solo recibe
+        } catch (\Throwable) {
+        }
         try {
             self::refreshRoleBanner();
         } catch (\Throwable) {

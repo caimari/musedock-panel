@@ -1737,7 +1737,7 @@ class FileSyncService
         $now = self::inotifyQueueLimit();
         LogService::log('filesync', 'inotify-limit', "Cola de inotify {$current} → {$now} para lsyncd");
         // lsyncd ya arrancado conserva la cola vieja: hay que reiniciarlo para que use la nueva
-        if (trim((string)shell_exec('systemctl is-active lsyncd 2>/dev/null')) === 'active') {
+        if (self::mayPushFiles() && trim((string)shell_exec('systemctl is-active lsyncd 2>/dev/null')) === 'active') {
             shell_exec('systemctl restart lsyncd 2>&1');
         }
         return "cola de avisos de cambios {$current} → {$now} (lsyncd reiniciado)";
@@ -2162,8 +2162,64 @@ class FileSyncService
         return $found;
     }
 
+    /** Rol efectivo de este nodo (master / slave / standalone). */
+    public static function clusterRole(): string
+    {
+        return (string)(Settings::get('cluster_role', '') ?: \MuseDockPanel\Env::get('PANEL_ROLE', 'standalone'));
+    }
+
+    /**
+     * Regla única de la copia de ficheros: solo el nodo que manda (master) envía; un slave solo recibe.
+     * Con el relevo el rol cambia y la copia cambia de sentido; nunca hay dos nodos enviándose a la vez.
+     */
+    public static function mayPushFiles(): bool
+    {
+        return self::clusterRole() === 'master';
+    }
+
+    /**
+     * Deja lsyncd como manda el rol: en un slave parado y desactivado (solo recibe); en el master con la copia
+     * en vivo activada, en marcha. Idempotente, la llama el worker en cada ciclo y los relevos.
+     * @return array{action:string,detail:string}
+     */
+    public static function ensureLsyncdForRole(): array
+    {
+        $role = self::clusterRole();
+        $active = trim((string)shell_exec('systemctl is-active lsyncd 2>/dev/null')) === 'active';
+        $enabled = trim((string)shell_exec('systemctl is-enabled lsyncd 2>/dev/null')) === 'enabled';
+        if ($role === 'slave') {
+            if ($active || $enabled) {
+                shell_exec('systemctl disable --now lsyncd 2>&1');
+                LogService::log('filesync', 'receive-only', 'Este nodo es slave: lsyncd parado y desactivado (solo recibe ficheros del master)');
+                return ['action' => 'stopped', 'detail' => 'slave: lsyncd parado (solo recibe)'];
+            }
+            return ['action' => 'none', 'detail' => 'slave: lsyncd ya parado'];
+        }
+        if ($role !== 'master') {
+            return ['action' => 'none', 'detail' => 'rol ' . $role . ': no se toca lsyncd'];
+        }
+        if ($active || !self::isLsyncdInstalled() || Settings::get('filesync_enabled', '0') !== '1'
+            || (self::getConfig()['sync_mode'] ?? '') !== 'lsyncd'
+            || Settings::get('cluster_fenced', '0') === '1' || is_file(FailoverSafetyService::FENCE_FLAG)) {
+            return ['action' => 'none', 'detail' => 'master: nada que cambiar'];
+        }
+        $gen = self::generateLsyncdConfig();
+        if (empty($gen['ok'])) {
+            return ['action' => 'none', 'detail' => 'master: sin configuración (' . ($gen['error'] ?? '?') . ')'];
+        }
+        shell_exec('systemctl enable --now lsyncd 2>&1');
+        LogService::log('filesync', 'send-resumed', 'Este nodo es master: lsyncd arrancado (envía a los otros nodos)');
+        return ['action' => 'started', 'detail' => 'master: lsyncd arrancado'];
+    }
+
     public static function generateLsyncdConfig(): array
     {
+        if (!self::mayPushFiles()) {
+            if (self::clusterRole() === 'slave') {
+                self::ensureLsyncdForRole();
+            }
+            return ['ok' => false, 'receive_only' => true, 'error' => 'Este nodo no es el master (rol ' . self::clusterRole() . '): solo recibe ficheros, no envía'];
+        }
         $config = self::getConfig();
         $nodes = ClusterService::getWebNodes();
         // Filter out standby and non-web nodes — DB-only replicas don't need file sync

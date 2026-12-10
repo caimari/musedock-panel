@@ -247,10 +247,16 @@ final class ClusterDriftService
             }
         }
         $mBand = (array)($m['sites']['band_users'] ?? []);
+        // El panel da a cada hosting nuevo el menor UID libre de la banda: un usuario local del nodo
+        // solo estorba si su UID está a punto de ser el siguiente (los lejanos no chocan en años).
+        $horizon = ($mBand ? max($mBand) : SystemService::HOSTING_UID_MIN - 1) + 1000;
         foreach ((array)($s['sites']['band_users'] ?? []) as $user => $uid) {
             if (!isset($mBand[$user])) {
+                if ((int)$uid > $horizon) {
+                    continue;
+                }
                 $diff[] = "Usuario '{$user}' (UID {$uid}) solo existe en el nodo y ocupa la banda de hosting "
-                    . '20000-59999: puede chocar con un hosting nuevo del master. Muévelo fuera de la banda.';
+                    . "20000-59999 cerca de los UID en uso: puede chocar con un hosting nuevo del master. Muévelo fuera de la banda (p. ej. a 31000 o más).";
                 $bad++;
             } elseif ((int)$mBand[$user] !== (int)$uid) {
                 $diff[] = "UID distinto en la banda de hosting: '{$user}' es {$mBand[$user]} en el master y {$uid} en el nodo.";

@@ -438,6 +438,15 @@ if (\MuseDockPanel\Services\WitnessService::all() && time() - (int)Settings::get
 // Reglas de Caddy de cada WordPress al día (nivel nuevo, Jetpack instalado o quitado…),
 // lista de baneos de fail2ban en Caddy y, en el master, código de los "strict" cerrado
 // otra vez si caducó el desbloqueo o alguien lo abrió. Marca local: cada nodo lo suyo.
+// Un solo sentido de copia: el master envía, el slave solo recibe (lsyncd parado en el slave)
+try {
+    $fsRole = \MuseDockPanel\Services\FileSyncService::ensureLsyncdForRole();
+    if ($fsRole['action'] !== 'none') {
+        logMsg('Copia de ficheros según rol: ' . $fsRole['detail']);
+    }
+} catch (\Throwable $e) {
+    logMsg('Copia según rol error: ' . $e->getMessage());
+}
 $wpMark = '/var/lib/musedock/wp-harden-ensure.at';
 if (Settings::get('cluster_fenced', '0') !== '1' && time() - (int)@filemtime($wpMark) >= 1800) {
     @mkdir(dirname($wpMark), 0755, true);
