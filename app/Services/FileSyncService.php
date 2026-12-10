@@ -2185,11 +2185,19 @@ class FileSyncService
     public static function ensureLsyncdForRole(): array
     {
         $role = self::clusterRole();
-        $active = trim((string)shell_exec('systemctl is-active lsyncd 2>/dev/null')) === 'active';
+        $alive = static fn(): bool => trim((string)shell_exec('pgrep -x lsyncd 2>/dev/null')) !== '';
+        $active = trim((string)shell_exec('systemctl is-active lsyncd 2>/dev/null')) === 'active' || $alive();
         $enabled = trim((string)shell_exec('systemctl is-enabled lsyncd 2>/dev/null')) === 'enabled';
         if ($role === 'slave') {
             if ($active || $enabled) {
                 shell_exec('systemctl disable --now lsyncd 2>&1');
+                // Con el servicio SysV (init.d) el stop de systemd puede dejar el demonio vivo: se remata el proceso
+                if ($alive()) {
+                    shell_exec('pkill -TERM -x lsyncd 2>&1; sleep 2');
+                    if ($alive()) {
+                        shell_exec('pkill -KILL -x lsyncd 2>&1');
+                    }
+                }
                 LogService::log('filesync', 'receive-only', 'Este nodo es slave: lsyncd parado y desactivado (solo recibe ficheros del master)');
                 return ['action' => 'stopped', 'detail' => 'slave: lsyncd parado (solo recibe)'];
             }
