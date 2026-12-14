@@ -112,7 +112,10 @@ foreach ($interfaces as $iface) {
     $current["{$iface}_tx"] = $tx;
 }
 
-// ─── CPU metric (from early sample taken before any work) ───
+// ─── CPU metric ─────────────────────────────────────────────
+// Media del INTERVALO desde la lectura anterior (≈30 s), no una muestra de medio segundo: el colector arranca por
+// cron en el segundo 0, a la vez que el resto de tareas, y la muestra corta caía siempre en ese pico (avisos de CPU
+// falsos: 97 % medido con un 20 % de media real). La muestra corta queda solo para la primera lectura o tras un corte.
 $cores = (int) trim(shell_exec('nproc') ?: '1');
 $load = sys_getloadavg();
 $cpuPercent = min(100, round(($load[0] / $cores) * 100, 2)); // fallback
@@ -127,6 +130,16 @@ if ($cpuStat1 && $cpuStat2
     $idleDelta = $idle2 - $idle1;
     if ($totalDelta > 0) {
         $cpuPercent = round((1 - $idleDelta / $totalDelta) * 100, 2);
+    }
+    $current['cpu_total'] = $total1;
+    $current['cpu_idle'] = $idle1;
+    // Contadores menores que los guardados = reinicio; más de 3 min = hueco: en ambos casos vale la muestra corta.
+    if ($elapsed >= 10 && $elapsed <= 180 && isset($last['cpu_total'], $last['cpu_idle'])) {
+        $spanTotal = $total1 - $last['cpu_total'];
+        $spanIdle = $idle1 - $last['cpu_idle'];
+        if ($spanTotal > 0 && $spanIdle >= 0 && $spanIdle <= $spanTotal) {
+            $cpuPercent = round((1 - $spanIdle / $spanTotal) * 100, 2);
+        }
     }
 }
 $inserts[] = [$hostname, 'cpu_percent', $cpuPercent];

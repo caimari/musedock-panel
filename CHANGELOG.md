@@ -2,6 +2,14 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.421] — 2026-12-14 — Avisos de CPU falsos
+
+### Corregido
+- **Monitor: aviso «CPU alta» sin que la CPU lo estuviera.** El colector arranca por cron en el segundo 0, a la vez
+  que el resto de tareas, y medía medio segundo justo en ese pico (97 % con un 20 % de media real). Ahora guarda los
+  contadores de `/proc/stat` y calcula la **media del intervalo** desde la lectura anterior (unos 30 s). La muestra corta
+  queda solo para la primera lectura, tras un reinicio o tras un corte de más de 3 minutos. Umbrales sin cambios.
+
 ## [Sin publicar] — 2026-11-30 — Auditoría de seguridad
 
 ### Corregido (lsyncd, 2026-12-05 en mortadelo)
