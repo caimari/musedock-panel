@@ -246,10 +246,12 @@ submission inet n       -       y       -       -       smtpd
   -o smtpd_tls_security_level=encrypt
   -o smtpd_sasl_auth_enable=yes
   -o smtpd_recipient_restrictions=permit_sasl_authenticated,reject
-  -o milter_macro_daemon_name=ORIGINATING
 MCEOF
     log "Submission (587) enabled"
 fi
+
+# El puerto 25 solo recibe correo de otros servidores: la contraseña, en 587/465.
+postconf -P "smtp/inet/smtpd_sasl_auth_enable=no"
 
 log "Postfix configured"
 
@@ -511,6 +513,8 @@ RSPCONF
 # Resultados SPF/DKIM/DMARC del correo entrante en Authentication-Results, firmados con
 # el myhostname de Postfix; quita los que traiga el mensaje. OpenDKIM va en modo "s"
 # (solo firma): la verificación la hace rspamd.
+# skip_authenticated=true hasta que exista el mapa de remitentes; lo cambia bin/mail-auth-results.php
+# cuando todos los puertos con contraseña comprueban el remitente.
 cat > /etc/rspamd/local.d/milter_headers.conf <<'RSPCONF'
 use = ["authentication-results"];
 skip_local = false;

@@ -3013,7 +3013,6 @@ class MailService
             "  -o smtpd_tls_security_level=encrypt\n" .
             "  -o smtpd_sasl_auth_enable=yes\n" .
             "  -o smtpd_recipient_restrictions=permit_sasl_authenticated,reject\n" .
-            "  -o milter_macro_daemon_name=ORIGINATING\n" .
             self::newBlockMilterLine();
         @copy($masterCf, $masterCf . '.bak-' . date('Ymd-His'));
         if (file_put_contents($masterCf, rtrim($master, "\n") . "\n" . $block) === false) {
@@ -3059,7 +3058,8 @@ class MailService
         $block = "\n# musedock: entrada SMTP por proxy (PROXY protocol), solo VPN\n" .
             "{$vpnIp}:{$port} inet n - y - - smtpd\n" .
             "  -o syslog_name=postfix/smtp-proxied\n" .
-            "  -o smtpd_upstream_proxy_protocol=haproxy\n";
+            "  -o smtpd_upstream_proxy_protocol=haproxy\n" .
+            "  -o smtpd_sasl_auth_enable=no\n"; // entrada de correo: para enviar están 587/465
         $backup = $masterCf . '.bak-' . date('Ymd-His');
         if (!@copy($masterCf, $backup)) {
             return 'no se pudo copiar master.cf: no se toca';

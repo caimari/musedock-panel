@@ -427,8 +427,8 @@ if ($mailMode === 'relay') {
             "  -o syslog_name=postfix/submission\n" .
             "  -o smtpd_tls_security_level=encrypt\n" .
             "  -o smtpd_sasl_auth_enable=yes\n" .
-            "  -o smtpd_recipient_restrictions=permit_sasl_authenticated,reject\n" .
-            "  -o milter_macro_daemon_name=ORIGINATING\n";
+            "  -o smtpd_recipient_restrictions=permit_sasl_authenticated,reject\n";
+
         file_put_contents('/etc/postfix/master.cf', $master);
     }
     // Lo mismo en 127.0.0.1:587, para apps en este servidor (no dependen de la IP flotante).
@@ -825,9 +825,9 @@ if (file_exists('/etc/postfix/master.cf')) {
     foreach ([
         'submission/inet/syslog_name=postfix/submission',
         'submission/inet/smtpd_tls_security_level=encrypt',
+        'smtp/inet/smtpd_sasl_auth_enable=no', // el 25 solo recibe: la contraseña, en 587/465
         'submission/inet/smtpd_sasl_auth_enable=yes',
         'submission/inet/smtpd_recipient_restrictions=permit_sasl_authenticated,reject',
-        'submission/inet/milter_macro_daemon_name=ORIGINATING',
     ] as $opt) {
         run('postconf -P ' . escapeshellarg($opt), $logFile, $errors, 'submission-opt');
     }

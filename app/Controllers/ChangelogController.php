@@ -20,6 +20,21 @@ class ChangelogController
     {
         return [
             [
+                'version' => '1.0.422',
+                'date' => '2026-12-16',
+                'badge' => 'warning',
+                'changes' => [
+                    'fixed' => [
+                        'es' => ['El puerto 25 (y la entrada por proxy) aceptaba contraseña sin comprobar el remitente: deja de aceptarla. Para enviar, 587/465.'],
+                        'en' => ['Port 25 (and the proxied entry) accepted passwords without checking the sender: authentication is now disabled there. Send through 587/465.'],
+                    ],
+                    'changed' => [
+                        'es' => ['Correo enviado con contraseña: lleva Authentication-Results con auth=pass, solo si todos los puertos con contraseña comprueban el remitente. Aplicar como root: bin/mail-auth-results.php (con --dry-run antes).'],
+                        'en' => ['Authenticated mail now carries Authentication-Results with auth=pass, only when every authenticated port checks the sender. Apply as root: bin/mail-auth-results.php (--dry-run first).'],
+                    ],
+                ],
+            ],
+            [
                 'version' => '1.0.418',
                 'date' => '2026-12-10',
                 'badge' => 'info',

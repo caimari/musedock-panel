@@ -2,6 +2,21 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.422] — 2026-12-16 — Correo: remitente comprobado y puerto 25 sin contraseña
+
+### Seguridad
+- **El puerto 25 (y la entrada por proxy 2525) aceptaba contraseña sin comprobar el remitente:** quien tuviera un
+  buzón podía enviar por ahí con la dirección de otro. Esos puertos dejan de aceptar contraseña; para enviar, 587/465.
+  `bin/mail-auth-results.php` no lo cierra si los registros muestran que alguien la usa en el 25.
+
+### Cambiado
+- **El correo enviado con contraseña a nuestros buzones lleva `Authentication-Results: …; auth=pass
+  smtp.mailfrom=…`**, para que quien lo lea no lo tome por una suplantación del propio dominio. Solo se activa si todos
+  los puertos con contraseña obligan a que el remitente sea de la cuenta; si no, queda como antes y se explica por qué.
+- La cabecera sale firmada con el nombre del servidor: se quita `milter_macro_daemon_name=ORIGINATING` de los puertos
+  de envío (rspamd lo usaba como firma y quien lee el correo no la reconocía).
+- Se aplica ejecutando como root `php bin/mail-auth-results.php` (antes con `--dry-run`) en cada servidor de correo.
+
 ## [1.0.421] — 2026-12-14 — Avisos de CPU falsos
 
 ### Corregido
