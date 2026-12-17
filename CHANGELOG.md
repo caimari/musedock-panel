@@ -2,7 +2,15 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
-## [1.0.423] — 2026-12-17 — Relevo automático ante un apagón, y modal de avisos legible
+## [1.0.425] — 2026-12-17 — Actualizar los paneles por MCP
+
+### Añadido
+- **Herramienta MCP `panel_update`:** dice versión actual y disponible y, con `apply: true`, actualiza este servidor o,
+  desde el master, un nodo (`target`). Se niega si ese panel tiene cambios sin commit. Requiere «Permitir acciones que
+  modifican» en el panel conectado. Los nodos aceptan la orden solo de su master y a partir de esta versión: la
+  primera vez hay que actualizarlos a mano.
+
+## [1.0.424] — 2026-12-17 — Relevo automático ante un apagón
 
 ### Corregido
 - **El relevo automático no actuaba si el principal se apagaba** (corte del proveedor, 2026-12-17: 19 min abajo).
@@ -10,6 +18,10 @@ Todas las versiones notables de MuseDock Panel se documentan aquí.
   **dos testigos externos o más** lo vean caído, ninguno lo alcance y lleve 3 minutos así. Ajustes:
   `failover_witness_fence` (0 lo desactiva), `failover_witness_fence_min` (2) y `failover_witness_fence_minutes` (3).
   Los testigos deben estar en **otro proveedor** que el principal: si caen con él, no hay relevo.
+
+## [1.0.423] — 2026-12-17 — Modal de desconectar avisos legible
+
+### Corregido
 - Ajustes → Avisos: el diálogo de «Desconectar / Reactivar todos los avisos» salía con fondo blanco y letras claras.
   Ahora usa el estilo oscuro del resto de diálogos.
 

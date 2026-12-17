@@ -20,13 +20,35 @@ class ChangelogController
     {
         return [
             [
+                'version' => '1.0.425',
+                'date' => '2026-12-17',
+                'badge' => 'info',
+                'changes' => [
+                    'added' => [
+                        'es' => ['MCP `panel_update`: actualizar este panel o, desde el master, un nodo. Se niega si hay cambios sin commit. Los nodos se actualizan a mano una vez y desde ahí ya a distancia.'],
+                        'en' => ['MCP `panel_update`: update this panel or, from the master, a node. Refuses when there are uncommitted changes. Update nodes by hand once; remotely afterwards.'],
+                    ],
+                ],
+            ],
+            [
+                'version' => '1.0.424',
+                'date' => '2026-12-17',
+                'badge' => 'warning',
+                'changes' => [
+                    'fixed' => [
+                        'es' => ['El relevo automático actúa también si el principal se apaga: basta con que dos testigos externos lo vean caído 3 minutos (deben estar en otro proveedor).'],
+                        'en' => ['Automatic failover now works when the primary is powered off: two external witnesses seeing it down for 3 minutes are enough (they must be at another provider).'],
+                    ],
+                ],
+            ],
+            [
                 'version' => '1.0.423',
                 'date' => '2026-12-17',
                 'badge' => 'info',
                 'changes' => [
                     'fixed' => [
-                        'es' => ['El relevo automático actúa también si el principal se apaga: basta con que dos testigos externos lo vean caído 3 minutos (deben estar en otro proveedor).', 'Ajustes → Avisos: el diálogo de desconectar o reactivar todos los avisos se lee bien (usa el estilo oscuro del resto).'],
-                        'en' => ['Automatic failover now works when the primary is powered off: two external witnesses seeing it down for 3 minutes are enough (they must be at another provider).', 'Settings → Alerts: the disconnect/reconnect-all dialog is readable again (uses the same dark style as the rest).'],
+                        'es' => ['Ajustes → Avisos: el diálogo de desconectar o reactivar todos los avisos se lee bien (usa el estilo oscuro del resto).'],
+                        'en' => ['Settings → Alerts: the disconnect/reconnect-all dialog is readable again (uses the same dark style as the rest).'],
                     ],
                 ],
             ],

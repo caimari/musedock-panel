@@ -57,6 +57,7 @@ class ClusterApiController
         'mail_upsert_alias', 'mail_delete_alias', 'mail_update_quota', 'mail_suspend_mailbox',
         'mail_activate_mailbox', 'mail_update_autoresponder', 'mail_enable_sieve',
         'mail_apply_policy', 'mail_set_rate',
+        'panel-update',
         // mail_relay_* (salvo el de reserva) quedan fuera: el relé puede ser un servidor aparte
         // con su propio rol y no se ha podido comprobar en todos los montajes.
     ];
@@ -822,6 +823,10 @@ class ClusterApiController
                 'mcp-call'         => $this->handleMcpCall($payload),
 
                 // ── Remote backup operations ──────────────────
+                // ── Actualizar el panel a distancia (la orden solo la acepta de su master) ──
+                'panel-update-status' => \MuseDockPanel\Services\UpdateService::remoteReport(),
+                'panel-update'        => \MuseDockPanel\Services\UpdateService::remoteRun(),
+
                 'backup-preflight'   => $this->handleBackupPreflight($payload),
                 'receive-backup'     => $this->handleReceiveBackup($payload),
                 'receive-db-backup'  => $this->handleReceiveDbBackup($payload),

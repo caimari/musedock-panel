@@ -171,6 +171,7 @@ final class McpTools
         $changing = match ($name) {
             'config_mirror' => ['apply', 'enable', 'exclude', 'include'],
             'fail2ban_manage' => ['ip', 'whitelist', 'apply'],
+            'panel_update' => ['apply'],
             default => null,
         };
         if ($changing === null) {

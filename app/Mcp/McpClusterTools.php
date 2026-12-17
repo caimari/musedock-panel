@@ -299,6 +299,15 @@ final class McpClusterTools
                 'description' => 'Solo lectura. Los testigos externos ("solo ojos") registrados en ESTE panel y si responden ahora: por cada uno, sus comprobaciones (qué dirección mira, si llega, latencia media y pérdidas). También el vigilante de entrada de este panel (qué servidores vigila, su entrada normal y alternativa, en qué modo está cada uno y cuántos registros DNS tiene movidos) y las alertas de testigos sin responder. Nunca muestra claves. Para registrar o quitar testigos: Ajustes → Testigos o bin/witness.php. Con `node`, los de otro nodo.',
                 'inputSchema' => $o($nodeArg),
             ],
+            'panel_update' => [
+                'write' => true,
+                'title' => 'Actualizar el panel (este servidor o un nodo)',
+                'description' => 'Actualiza MuseDock Panel a la última versión publicada en este servidor o, desde el master, en un nodo (`target`). Sin `apply: true` solo informa: versión actual y disponible, cambios sin commit y estado de la última actualización (sirve también para seguirla). Con `apply: true` la inicia en segundo plano; el panel se reinicia solo. Se niega si hay cambios sin commit. De uno en uno: pide confirmación al usuario y comprueba que terminó antes del siguiente. Los nodos deben tener ya 1.0.425 o posterior.',
+                'inputSchema' => $o([
+                    'target' => ['type' => 'string', 'description' => 'Id o nombre del nodo (list_nodes). Omitir = este servidor.'],
+                    'apply' => $apply,
+                ]),
+            ],
             'failover_dns_plan' => [
                 'write' => false,
                 'title' => 'Qué DNS cambiaría un relevo',
@@ -440,6 +449,7 @@ final class McpClusterTools
     {
         return match ($name) {
             'failover_preflight'    => self::preflight(),
+            'panel_update'          => self::panelUpdate($args),
             'failover_configure'    => self::configure($args),
             'failover_tune'         => self::tune($args),
             'replication_adopt'     => self::adopt($args),
@@ -1499,6 +1509,30 @@ final class McpClusterTools
     private static function localIps(): array
     {
         return array_values(array_filter(preg_split('/\s+/', self::sh('hostname -I')) ?: []));
+    }
+
+    private static function panelUpdate(array $args): array
+    {
+        $apply = !empty($args['apply']);
+        $target = trim((string)($args['target'] ?? ''));
+        if ($target === '' || strtolower($target) === 'local') {
+            $r = $apply ? \MuseDockPanel\Services\UpdateService::remoteRun() : \MuseDockPanel\Services\UpdateService::remoteReport();
+        } else {
+            $node = self::findNode($target);
+            $res = ClusterService::callNode((int)$node['id'], 'POST', 'api/cluster/action', ['action' => $apply ? 'panel-update' : 'panel-update-status', 'payload' => []]);
+            $r = is_array($res['data'] ?? null) ? $res['data'] : [];
+            if (!$r) {
+                throw new \RuntimeException("{$node['name']} no ha respondido: " . ($res['error'] ?? 'sin datos') . '. Si su panel es anterior a 1.0.425, actualízalo allí una vez.');
+            }
+            $r['node'] = $node['name'];
+        }
+        if (isset($r['error']) && empty($r['host'])) {
+            throw new \RuntimeException($r['error'] . ' (si el nodo es anterior a 1.0.425, actualízalo allí una vez)');
+        }
+        if ($apply && empty($r['ok'])) {
+            throw new \RuntimeException((string)($r['error'] ?? 'No se pudo actualizar'));
+        }
+        return $r + ['applied' => $apply && !empty($r['started'])];
     }
 
     private static function findNode(string $ref): array

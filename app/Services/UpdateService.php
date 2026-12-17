@@ -153,6 +153,68 @@ class UpdateService
         ];
     }
 
+    /** Ficheros versionados con cambios sin commit (mismo criterio que update.sh, que los apartaría con stash). */
+    public static function localChanges(): array
+    {
+        $dir = escapeshellarg(PANEL_ROOT);
+        $out = (string)shell_exec("git -c safe.directory={$dir} -C {$dir} status --porcelain --untracked-files=no --ignore-submodules 2>/dev/null");
+        return self::relevantChanges($out);
+    }
+
+    /** Función pura: líneas de «git status --porcelain» que cuentan. */
+    public static function relevantChanges(string $porcelain): array
+    {
+        $files = [];
+        foreach (explode("\n", $porcelain) as $line) {
+            $file = trim(substr($line, 3));
+            if ($file !== '' && !str_starts_with($file, 'storage/') && !str_contains($file, '.env')) {
+                $files[] = $file;
+            }
+        }
+        return $files;
+    }
+
+    /** Estado para actualizar este servidor a distancia (MCP y cluster). No cambia nada del código. */
+    public static function remoteReport(): array
+    {
+        $info = self::checkForUpdate(true);
+        $status = self::getUpdateStatus();
+        $lines = array_values(array_filter(explode("\n", trim((string)$status['output']))));
+        return [
+            'ok' => true,
+            'host' => gethostname(),
+            'current' => self::currentVersion(),
+            'latest' => $info['remote'],
+            'has_update' => (bool)$info['has_update'],
+            'in_progress' => $status['in_progress'],
+            'last_status' => $status['last_status'],
+            'last_error' => $status['last_error'],
+            'last_finished_at' => $status['last_finished_at'],
+            'local_changes' => self::localChanges(),
+            'log_tail' => array_slice($lines, -15),
+        ];
+    }
+
+    /** Actualiza este servidor, salvo que haya cambios sin commit, ya esté actualizando o no haya nada nuevo. */
+    public static function remoteRun(): array
+    {
+        $r = self::remoteReport();
+        if ($r['local_changes']) {
+            return ['ok' => false, 'error' => 'Hay cambios sin commit en el panel de ' . $r['host'] . ' (' . implode(', ', array_slice($r['local_changes'], 0, 5))
+                . '): no se actualiza para no apartarlos. Publícalos o descártalos antes.'] + $r;
+        }
+        if ($r['in_progress']) {
+            return ['ok' => false, 'error' => 'Ya hay una actualización en marcha en ' . $r['host'] . '.'] + $r;
+        }
+        if (!$r['has_update']) {
+            return ['ok' => true, 'started' => false, 'message' => $r['host'] . ' ya está en la última versión (' . $r['current'] . ').'] + $r;
+        }
+        $run = self::runUpdate();
+        return empty($run['success'])
+            ? ['ok' => false, 'error' => $run['message'] ?? 'No se pudo iniciar la actualización'] + $r
+            : ['ok' => true, 'started' => true, 'message' => "Actualización de {$r['host']} iniciada: {$r['current']} → {$r['latest']}. El panel se reinicia solo."] + $r;
+    }
+
     /**
      * Get the status of a running or completed update.
      */
