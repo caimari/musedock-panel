@@ -2,9 +2,14 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
-## [1.0.423] — 2026-12-17 — Modal de desconectar avisos legible
+## [1.0.423] — 2026-12-17 — Relevo automático ante un apagón, y modal de avisos legible
 
 ### Corregido
+- **El relevo automático no actuaba si el principal se apagaba** (corte del proveedor, 2026-12-17: 19 min abajo).
+  Desde 1.0.409 exigía aislamiento demostrado, y un servidor apagado no puede demostrarlo. Ahora basta con que
+  **dos testigos externos o más** lo vean caído, ninguno lo alcance y lleve 3 minutos así. Ajustes:
+  `failover_witness_fence` (0 lo desactiva), `failover_witness_fence_min` (2) y `failover_witness_fence_minutes` (3).
+  Los testigos deben estar en **otro proveedor** que el principal: si caen con él, no hay relevo.
 - Ajustes → Avisos: el diálogo de «Desconectar / Reactivar todos los avisos» salía con fondo blanco y letras claras.
   Ahora usa el estilo oscuro del resto de diálogos.
 

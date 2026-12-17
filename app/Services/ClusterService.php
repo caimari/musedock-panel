@@ -2534,7 +2534,7 @@ class ClusterService
      *                            have physically verified the old master is off)
      * @param string $oldMasterIp old master to fence; defaults to the configured one
      */
-    public static function promoteToMaster(bool $force = false, string $oldMasterIp = '', bool $allowAlive = false): array
+    public static function promoteToMaster(bool $force = false, string $oldMasterIp = '', bool $allowAlive = false, ?array $independent = null): array
     {
         $errors = [];
         $results = [];
@@ -2560,7 +2560,7 @@ class ClusterService
                     return ['ok' => false, 'results' => $results, 'errors' => [$blocked]];
                 }
             }
-            $fence = FailoverSafetyService::fenceOldMaster($oldMasterIp, $force);
+            $fence = FailoverSafetyService::fenceOldMaster($oldMasterIp, $force, $independent);
             $results['fencing'] = $fence;
             if (empty($fence['fenced'])) {
                 // Si se le llegó a pedir que se apartara, puede haberlo hecho aunque no lo confirmara: se le deja

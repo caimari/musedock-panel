@@ -25,8 +25,8 @@ class ChangelogController
                 'badge' => 'info',
                 'changes' => [
                     'fixed' => [
-                        'es' => ['Ajustes → Avisos: el diálogo de desconectar o reactivar todos los avisos se lee bien (usa el estilo oscuro del resto).'],
-                        'en' => ['Settings → Alerts: the disconnect/reconnect-all dialog is readable again (uses the same dark style as the rest).'],
+                        'es' => ['El relevo automático actúa también si el principal se apaga: basta con que dos testigos externos lo vean caído 3 minutos (deben estar en otro proveedor).', 'Ajustes → Avisos: el diálogo de desconectar o reactivar todos los avisos se lee bien (usa el estilo oscuro del resto).'],
+                        'en' => ['Automatic failover now works when the primary is powered off: two external witnesses seeing it down for 3 minutes are enough (they must be at another provider).', 'Settings → Alerts: the disconnect/reconnect-all dialog is readable again (uses the same dark style as the rest).'],
                     ],
                 ],
             ],

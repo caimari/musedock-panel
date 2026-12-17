@@ -40,8 +40,9 @@ class FailoverSafetyService
      * @param string $oldMasterIp WireGuard IP of the current/old master
      * @param bool   $force       explicit override after a failed remote stop; never
      *                            treats an unreachable node as proof of fencing
+     * @param array|null $independent veredicto de witnessIsolationVerdict(): testigos externos que confirman la caída
      */
-    public static function fenceOldMaster(string $oldMasterIp, bool $force = false): array
+    public static function fenceOldMaster(string $oldMasterIp, bool $force = false, ?array $independent = null): array
     {
         $checks = [];
 
@@ -73,6 +74,11 @@ class FailoverSafetyService
             if ($force) {
                 return ['fenced' => true, 'checks' => $checks, 'method' => 'operator-confirmed',
                     'message' => 'Aislamiento confirmado explícitamente por el operador (--force); no demostrado por sondas.'];
+            }
+            if (!empty($independent['ok'])) {
+                $checks[] = ['name' => 'Testigos externos', 'reachable' => false, 'detail' => (string)($independent['reason'] ?? '')];
+                return ['fenced' => true, 'checks' => $checks, 'method' => 'witness-quorum',
+                    'message' => 'Caída confirmada desde fuera: ' . ($independent['reason'] ?? '') . '. Si el antiguo principal vuelve, su guardián de arranque lo aparta.'];
             }
             return [
                 'fenced'  => false,
@@ -106,6 +112,34 @@ class FailoverSafetyService
             'error'   => 'El master antiguo SIGUE VIVO y no se pudo aislar. Promover ahora causaria split-brain '
                        . '(dos masters aceptando escrituras divergentes). Apaguelo manualmente o use force.',
         ];
+    }
+
+    /**
+     * ¿Basta lo que ven los testigos EXTERNOS para dar por caído a un principal que no responde a nadie?
+     * Un servidor apagado (corte del proveedor) no puede confirmar que está aislado; sin esta prueba el relevo
+     * automático no actuaba nunca justo en ese caso. Se exige: al menos $minWitnesses testigos que lo ven caído,
+     * ninguno que lo vea vivo o a medias, y $minMinutes minutos seguidos sin responder. Al volver, el antiguo
+     * principal se aparta solo (guardián de arranque y cluster-worker: otro nodo es master más reciente).
+     * Función pura.
+     *
+     * @param array<string,string> $verdicts testigo => up|down|degraded (WitnessService::verdicts)
+     * @return array{ok:bool,reason:string}
+     */
+    public static function witnessIsolationVerdict(array $verdicts, int $downMinutes, int $minWitnesses = 2, int $minMinutes = 3): array
+    {
+        $minWitnesses = max(2, $minWitnesses); // uno solo no distingue su propio corte del ajeno
+        $down = array_keys(array_filter($verdicts, static fn($v) => $v === 'down'));
+        $other = array_keys(array_filter($verdicts, static fn($v) => $v !== 'down'));
+        if ($other) {
+            return ['ok' => false, 'reason' => 'algún testigo todavía lo alcanza (' . implode(', ', $other) . ')'];
+        }
+        if (count($down) < $minWitnesses) {
+            return ['ok' => false, 'reason' => 'hacen falta ' . $minWitnesses . ' testigos externos que lo vean caído y hay ' . count($down)];
+        }
+        if ($downMinutes < $minMinutes) {
+            return ['ok' => false, 'reason' => "lleva {$downMinutes} min caído; se espera a {$minMinutes}"];
+        }
+        return ['ok' => true, 'reason' => implode(' y ', $down) . " lo ven caído desde hace {$downMinutes} min"];
     }
 
     /** Ask a node to stop serving (fence itself) via the cluster API. */

@@ -561,10 +561,17 @@ function autoPromoteIfNeeded(array $checks, array $foConfig): bool
         return false;
     }
     logMsg('Auto-promote: ' . $fresh['reason']);
+    // Prueba de caída desde fuera (dos testigos o más). failover_witness_fence = 0 lo desactiva.
+    $independent = null;
+    if (Settings::get('failover_witness_fence', '1') !== '0') {
+        $independent = \MuseDockPanel\Services\FailoverSafetyService::witnessIsolationVerdict(
+            $ext, $downMinFresh, (int)Settings::get('failover_witness_fence_min', '2'), (int)Settings::get('failover_witness_fence_minutes', '3'));
+        logMsg('Auto-promote: testigos externos — ' . ($independent['ok'] ? 'caída confirmada: ' : 'no basta: ') . $independent['reason']);
+    }
     logMsg("Auto-promote: principal {$downPrimary['name']} caído y me toca — promoviendo este servidor");
     Settings::set('failover_original_master_ip', $masterVpn);
     try {
-        $result = \MuseDockPanel\Services\ClusterService::promoteToMaster(false, $masterVpn);
+        $result = \MuseDockPanel\Services\ClusterService::promoteToMaster(false, $masterVpn, false, $independent);
         if (!empty($result['ok'])) {
             logMsg('Auto-promote: OK — este servidor es master');
             LogService::log('failover.auto_promote', 'master', "Réplica promovida: el principal {$downPrimary['name']} no responde");
