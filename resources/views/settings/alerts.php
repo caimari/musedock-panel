@@ -29,12 +29,12 @@
 </div>
 <div class="modal fade" id="killModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered">
-        <form method="POST" action="/settings/alerts/kill" class="modal-content">
+        <form method="POST" action="/settings/alerts/kill" class="modal-content bg-dark text-light border-secondary">
             <?= View::csrf() ?>
             <input type="hidden" name="mode" value="<?= $killedAll ? 'on' : 'off' ?>">
-            <div class="modal-header">
+            <div class="modal-header border-secondary">
                 <h5 class="modal-title"><?= $killedAll ? 'Reactivar los avisos' : 'Desconectar todos los avisos' ?></h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Cerrar"></button>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Cerrar"></button>
             </div>
             <div class="modal-body small">
                 <?php if ($killedAll): ?>
@@ -46,7 +46,7 @@
                 <label class="form-label">Contraseña de administrador</label>
                 <input type="password" name="admin_password" class="form-control" required autocomplete="current-password">
             </div>
-            <div class="modal-footer">
+            <div class="modal-footer border-secondary">
                 <button type="button" class="btn btn-outline-light btn-sm" data-bs-dismiss="modal">Cancelar</button>
                 <button class="btn btn-sm <?= $killedAll ? 'btn-success' : 'btn-danger' ?>"><?= $killedAll ? 'Reactivar' : 'Desconectar todo' ?></button>
             </div>

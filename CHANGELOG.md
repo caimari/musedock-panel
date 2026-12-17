@@ -2,6 +2,12 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.423] — 2026-12-17 — Modal de desconectar avisos legible
+
+### Corregido
+- Ajustes → Avisos: el diálogo de «Desconectar / Reactivar todos los avisos» salía con fondo blanco y letras claras.
+  Ahora usa el estilo oscuro del resto de diálogos.
+
 ## [1.0.422] — 2026-12-16 — Correo: remitente comprobado y puerto 25 sin contraseña
 
 ### Seguridad

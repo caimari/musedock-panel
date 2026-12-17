@@ -20,6 +20,17 @@ class ChangelogController
     {
         return [
             [
+                'version' => '1.0.423',
+                'date' => '2026-12-17',
+                'badge' => 'info',
+                'changes' => [
+                    'fixed' => [
+                        'es' => ['Ajustes → Avisos: el diálogo de desconectar o reactivar todos los avisos se lee bien (usa el estilo oscuro del resto).'],
+                        'en' => ['Settings → Alerts: the disconnect/reconnect-all dialog is readable again (uses the same dark style as the rest).'],
+                    ],
+                ],
+            ],
+            [
                 'version' => '1.0.422',
                 'date' => '2026-12-16',
                 'badge' => 'warning',
