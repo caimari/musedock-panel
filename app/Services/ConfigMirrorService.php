@@ -37,7 +37,7 @@ final class ConfigMirrorService
     private const CRON_SKIP = ['e2scrub_all', 'php', 'sysstat', 'certbot', '.placeholder', 'popularity-contest'];
     /** Unidades que cada nodo tiene por sí mismo (del panel) y no se copian. El portal de
      *  clientes lo enciende y apaga PortalService según quién manda. */
-    private const UNIT_SKIP = ['musedock-panel.service', 'musedock-stale-master-check.service', 'musedock-portal.service'];
+    private const UNIT_SKIP = ['musedock-panel.service', 'musedock-stale-master-check.service', 'musedock-portal.service', 'pgbouncer-cms.service'];
 
     // ── MASTER: exportar ─────────────────────────────────────────────────
 
