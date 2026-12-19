@@ -80,7 +80,7 @@
             Si quieres un aviso por un canal y no por el otro, no hace falta silenciarlo: en <a href="/settings/alerts" class="text-info">Ajustes → Avisos</a>, debajo de cada tipo, aparece
             <strong>«Enviar por:»</strong> con una casilla por canal.</p>
         <ul class="mb-2">
-            <li><strong>Ejemplo:</strong> el <em>Informe diario de seguridad</em> es largo y no necesita sonar en el móvil. Déjalo marcado solo en <em>Correo</em> y desmarca <em>Telegram</em>: te llega a la bandeja y no al chat.
+            <li><strong>Ejemplo:</strong> el <em>Informe de seguridad</em> es largo y no necesita sonar en el móvil. Déjalo marcado solo en <em>Correo</em> y desmarca <em>Telegram</em>: te llega a la bandeja y no al chat.
                 Con el <em>Disco lleno</em> puede ser al revés: solo Telegram, para enterarte al momento.</li>
             <li>Solo se ofrecen los canales que están <strong>activos y configurados</strong> en ese servidor: correo con destinatario y servidor de envío, y Telegram con bot y chat. Si no hay ninguno, esa parte no aparece y se indica dónde activarlos.</li>
             <li>Si desmarcas todos los canales de un aviso, equivale a silenciarlo: se apunta en el monitor pero no se envía.</li>

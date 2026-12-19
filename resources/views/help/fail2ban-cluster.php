@@ -62,11 +62,11 @@
 </div>
 
 <div class="card mb-4">
-    <div class="card-header"><i class="bi bi-envelope-paper me-2"></i>Informe diario y consulta</div>
+    <div class="card-header"><i class="bi bi-envelope-paper me-2"></i>Informe de seguridad y consulta</div>
     <div class="card-body small text-muted">
         <ul class="mb-0">
-            <li><strong>Informe diario de seguridad:</strong> cada noche (21:00 UTC), por correo y Telegram, bloqueos, intentos e IPs que más insisten por servidor y
-                jaula. Lo manda el que manda con los datos de sus copias (uno por cluster). Se silencia en Ajustes → Avisos → «Informe diario de seguridad».</li>
+            <li><strong>Informe de seguridad:</strong> cada 7 días por defecto (en Ajustes → Avisos se elige de 1 = diario a 28), de noche (21:00 UTC), por correo y Telegram, bloqueos, intentos e IPs que más insisten por servidor y
+                jaula. Lo manda el que manda con los datos de sus copias (uno por cluster). Se silencia en Ajustes → Avisos → «Informe de seguridad».</li>
             <li><strong>MCP <code>security_attacks</code>:</strong> lo mismo bajo demanda (1–168 h); con <code>all_nodes</code>, en el que manda, también sus copias.</li>
             <li><strong>MCP <code>fail2ban_manage</code>:</strong> sin IP, lista bloqueos y lista blanca (también de otro nodo con <code>node</code>); con IP, desbloquearla
                 y, si quieres, añadirla a la lista blanca (solo en el panel al que estás conectado).</li>

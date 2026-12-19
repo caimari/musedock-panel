@@ -149,6 +149,9 @@ class AlertsController
         if ($active) {
             $policy['channels_off'] = $channelsOff;
         }
+        if ((int)($_POST['security_report_days'] ?? 0) > 0) {
+            $policy['security_report_days'] = (int)$_POST['security_report_days'];
+        }
         if (isset($_POST['maintenance_minutes']) && $_POST['maintenance_minutes'] !== '') {
             $policy['maintenance_minutes'] = (int)$_POST['maintenance_minutes'];
             $policy['maintenance_reason'] = (string)($_POST['maintenance_reason'] ?? '');

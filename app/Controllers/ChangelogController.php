@@ -20,6 +20,21 @@ class ChangelogController
     {
         return [
             [
+                'version' => '1.0.426',
+                'date' => '2026-12-17',
+                'badge' => 'info',
+                'changes' => [
+                    'changed' => [
+                        'es' => ['El informe de seguridad sale cada 7 días (antes, cada noche). En Ajustes → Avisos se elige la frecuencia, de 1 (diario) a 28 días.'],
+                        'en' => ['The security report is now sent every 7 days (was nightly). Choose the frequency in Settings → Alerts, from 1 (daily) to 28 days.'],
+                    ],
+                    'added' => [
+                        'es' => ['MCP: consultar y cambiar todos los ajustes de avisos (frecuencia del informe, umbrales, sensibilidad, topes). Cortar todos los avisos sigue exigiendo contraseña en el panel.'],
+                        'en' => ['MCP: read and change all alert settings (report frequency, thresholds, sensitivity, caps). Cutting all alerts still needs the password in the panel.'],
+                    ],
+                ],
+            ],
+            [
                 'version' => '1.0.425',
                 'date' => '2026-12-17',
                 'badge' => 'info',

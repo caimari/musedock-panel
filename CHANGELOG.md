@@ -2,6 +2,18 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.426] — 2026-12-17 — Informe de seguridad semanal y avisos completos por MCP
+
+### Cambiado
+- **El informe de seguridad sale cada 7 días** en vez de cada noche, y resume ese periodo. En Ajustes → Avisos se elige
+  cada cuántos días (1 = diario, hasta 28).
+
+### Añadido
+- **MCP:** `alerts_status` muestra los umbrales y ajustes propios del servidor (`local_settings`); `alerts_configure`
+  cambia `security_report_days` y puede reactivar un canal cortado; `monitor_configure` ajusta además GPU, red,
+  duración de picos, sensibilidad, tope diario de correos y agrupado. Cortar todos los avisos sigue exigiendo
+  la contraseña en el panel.
+
 ## [1.0.425] — 2026-12-17 — Actualizar los paneles por MCP
 
 ### Añadido

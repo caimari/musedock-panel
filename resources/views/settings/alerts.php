@@ -159,6 +159,18 @@
     </div>
 
     <div class="card mb-4">
+        <div class="card-header"><i class="bi bi-envelope-paper me-2"></i>Informe de seguridad</div>
+        <div class="card-body small">
+            <div class="d-flex flex-wrap align-items-center gap-2">
+                <span>Enviarlo cada</span>
+                <input type="number" name="security_report_days" min="1" max="28" value="<?= (int)($policy['security_report_days'] ?? 7) ?>" class="form-control form-control-sm" style="width:80px">
+                <span>días (1 = diario, 7 = semanal). El informe resume ese mismo periodo.</span>
+            </div>
+            <div class="text-muted mt-2">Para no recibirlo, silencia «Informe de seguridad» arriba, en Tipos de aviso.</div>
+        </div>
+    </div>
+
+    <div class="card mb-4">
         <div class="card-header"><i class="bi bi-envelope-exclamation me-2"></i>Nodo de correo con problemas</div>
         <div class="card-body small d-flex flex-wrap align-items-center gap-2">
             <span>Avisar solo si el fallo dura</span>

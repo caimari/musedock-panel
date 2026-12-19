@@ -389,9 +389,9 @@ try {
     logMsg('Jaulas de correo error: ' . $e->getMessage());
 }
 
-// ─── Step 0j3: Informe diario de seguridad (fail2ban), una vez al día por la noche ─
+// ─── Step 0j3: Informe de seguridad (fail2ban), cada N días por la noche ──────────
 try {
-    $f2r = \MuseDockPanel\Services\Fail2banReportService::maybeSendDaily();
+    $f2r = \MuseDockPanel\Services\Fail2banReportService::maybeSend();
     if ($f2r !== '') {
         logMsg('Seguridad: ' . $f2r);
     }

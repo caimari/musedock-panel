@@ -5,20 +5,24 @@ use MuseDockPanel\Settings;
 
 /**
  * Ataques que fail2ban ha visto y bloqueado: para consultarlos (MCP security_attacks) y
- * para el informe diario de seguridad (por la noche, correo y Telegram).
+ * para el informe de seguridad (por la noche, correo y Telegram).
  *
- * Lee el registro de fail2ban (/var/log/fail2ban.log y el rotado .1) y el estado actual
+ * Lee el registro de fail2ban (/var/log/fail2ban.log y sus rotados, también .gz) y el estado actual
  * (fail2ban-client). Por jail: bloqueos, intentos fallidos ("Found"), IPs distintas, las
  * que más insisten y las bloqueadas ahora. Solo lectura.
  *
- * Informe diario: lo manda el servidor que manda (o uno solo), con sus datos y los de sus
+ * Informe: cada N días (Ajustes → Avisos, por defecto 7; 1 = diario). Lo manda el servidor
+ * que manda (o uno solo), con sus datos y los de sus
  * nodos (acción de cluster fail2ban-report), para no recibir uno por servidor. Tipo de
  * aviso 'security_report' (activo por defecto; se silencia en Ajustes → Avisos).
  */
 final class Fail2banReportService
 {
-    /** Hora (UTC) a partir de la cual se manda el informe del día. */
+    /** Hora (UTC) a partir de la cual se manda el informe. */
     private const REPORT_HOUR_UTC = 21;
+
+    /** Máximo de horas que se pueden resumir (28 días, lo que suele guardar logrotate). */
+    public const MAX_HOURS = 672;
 
     public static function installed(): bool
     {
@@ -28,7 +32,7 @@ final class Fail2banReportService
     /** Resumen de las últimas $hours horas de ESTE servidor. */
     public static function summary(int $hours = 24, int $top = 10): array
     {
-        $hours = max(1, min(168, $hours));
+        $hours = max(1, min(self::MAX_HOURS, $hours));
         $host = (string)(Settings::get('panel_hostname', '') ?: gethostname());
         if (!self::installed()) {
             return ['host' => $host, 'installed' => false];
@@ -37,12 +41,15 @@ final class Fail2banReportService
         $jails = [];
         $ipBans = [];
         $ipFound = [];
-        foreach (['/var/log/fail2ban.log.1', '/var/log/fail2ban.log'] as $f) {
-            $fh = @fopen($f, 'r');
+        foreach (glob('/var/log/fail2ban.log*') ?: [] as $f) {
+            if ((int)@filemtime($f) < $since) {
+                continue;   // rotado anterior al periodo
+            }
+            $fh = @gzopen($f, 'r');   // lee igual los comprimidos y los que no
             if (!$fh) {
                 continue;
             }
-            while (($l = fgets($fh)) !== false) {
+            while (($l = gzgets($fh)) !== false) {
                 if (!preg_match('/^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S*\s.*?\[([^\]]+)\]\s+(Ban|Found|Unban)\s+(\S+)/', $l, $m)) {
                     continue;
                 }
@@ -63,7 +70,7 @@ final class Fail2banReportService
                     $jails[$jail]['ips'][$ip] = ($jails[$jail]['ips'][$ip] ?? 0) + 1;
                 }
             }
-            fclose($fh);
+            gzclose($fh);
         }
 
         // Bloqueadas ahora.
@@ -121,7 +128,7 @@ final class Fail2banReportService
     }
 
     /** Texto del informe (correo y Telegram). */
-    public static function reportText(array $summaries): string
+    public static function reportText(array $summaries, int $days = 1): string
     {
         $lines = [];
         foreach ($summaries as $s) {
@@ -146,7 +153,8 @@ final class Fail2banReportService
                 $lines[] = '   Las que más insisten: ' . implode(', ', array_map(static fn($ip, $v) => "{$ip} ({$v['bans']}b/{$v['attempts']}i)", array_keys($top), $top));
             }
         }
-        return "Ataques vistos y bloqueados por fail2ban en las últimas 24 h:\n\n" . implode("\n", $lines)
+        $period = $days <= 1 ? 'las últimas 24 h' : "los últimos {$days} días";
+        return "Ataques vistos y bloqueados por fail2ban en {$period}:\n\n" . implode("\n", $lines)
             . "\n\nb = bloqueos, i = intentos fallidos. No hay que hacer nada: fail2ban ya bloqueó a quien insistía. "
             . "Si una IP propia aparece bloqueada, desbloquéala (MCP fail2ban_manage).";
     }
@@ -207,24 +215,49 @@ final class Fail2banReportService
         return 'configuración de fail2ban del panel aplicada: ' . implode(', ', $changed);
     }
 
-    /** cluster-worker: el informe del día, una vez, a partir de las 21:00 UTC. */
-    public static function maybeSendDaily(): string
+    /** ¿Toca ya? $last y $today en formato Y-m-d; $days = cada cuántos días. */
+    public static function isDue(string $last, string $today, int $days): bool
+    {
+        if ($last === '') {
+            return true;
+        }
+        $a = strtotime($last . ' UTC');
+        $b = strtotime($today . ' UTC');
+        if ($a === false || $b === false) {
+            return true;
+        }
+        return intdiv($b - $a, 86400) >= max(1, $days);
+    }
+
+    public static function subject(int $days, int $bans, int $tries): string
+    {
+        $name = match (true) {
+            $days <= 1 => 'Informe diario de seguridad',
+            $days === 7 => 'Informe semanal de seguridad',
+            default => "Informe de seguridad ({$days} días)",
+        };
+        return "{$name}: {$bans} bloqueos, {$tries} intentos";
+    }
+
+    /** cluster-worker: el informe, cada N días, a partir de las 21:00 UTC. */
+    public static function maybeSend(): string
     {
         if (Settings::get('cluster_role', 'standalone') === 'slave') {
             return '';   // lo manda el que manda, con los datos de este
         }
         $today = gmdate('Y-m-d');
-        if ((int)gmdate('G') < self::REPORT_HOUR_UTC || Settings::get('fail2ban_report_sent', '') === $today) {
+        $days = AlertPolicyService::securityReportDays();
+        if ((int)gmdate('G') < self::REPORT_HOUR_UTC || !self::isDue(Settings::get('fail2ban_report_sent', ''), $today, $days)) {
             return '';
         }
         Settings::set('fail2ban_report_sent', $today);
         if (AlertPolicyService::muted('security_report')) {
             return '';
         }
-        $sum = self::clusterSummaries(24);
+        $sum = self::clusterSummaries($days * 24);
         $bans = array_sum(array_map(static fn($s) => (int)($s['totals']['bans'] ?? 0), $sum));
         $tries = array_sum(array_map(static fn($s) => (int)($s['totals']['attempts'] ?? 0), $sum));
-        NotificationService::send("Informe diario de seguridad: {$bans} bloqueos, {$tries} intentos", self::reportText($sum), 'security_report');
-        return "informe diario de seguridad enviado ({$bans} bloqueos, {$tries} intentos)";
+        NotificationService::send(self::subject($days, $bans, $tries), self::reportText($sum, $days), 'security_report');
+        return "informe de seguridad enviado ({$days} días: {$bans} bloqueos, {$tries} intentos)";
     }
 }

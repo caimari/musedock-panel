@@ -138,7 +138,7 @@ class McpHostingTools
             ],
             'alerts_status' => [
                 'title' => 'Reglas de avisos (silenciados, hardening aceptado, discos)',
-                'description' => 'Solo lectura. Qué tipos de aviso están silenciados, qué controles de hardening se dan por buenos, umbrales propios o silencio por disco y servidor, minutos que debe fallar un nodo de correo antes de avisar, y los controles de hardening que fallan ahora en este servidor. Con `node`, en otro nodo.',
+                'description' => 'Solo lectura. Qué tipos de aviso están silenciados, qué controles de hardening se dan por buenos, umbrales propios o silencio por disco y servidor, minutos que debe fallar un nodo de correo antes de avisar, cada cuántos días sale el informe de seguridad, los umbrales y ajustes propios de este servidor (local_settings) y los controles de hardening que fallan ahora. Con `node`, en otro nodo.',
                 'inputSchema' => $o([
                     'node' => ['type' => 'string', 'description' => 'Opcional. Id o nombre de un nodo del cluster para ejecutarlo en él. Omitir = este servidor.'],
                 ], []),
@@ -146,7 +146,7 @@ class McpHostingTools
             'alerts_configure' => [
                 'write' => true,
                 'title' => 'Cambiar las reglas de avisos',
-                'description' => 'Silencia o reactiva tipos de aviso (solo quita el correo/Telegram; siguen en el monitor), elige por qué canal sale cada tipo (disable_channel/enable_channel: p. ej. el informe diario solo por correo), da por buenos controles de hardening (por su título, ver alerts_status), pone umbral propio o silencia un disco de un servidor (host corto p. ej. "servidor2" o "*"; threshold 0 = sin aviso, null = quitar la regla) y fija cuántos minutos debe fallar un nodo de correo antes de avisar. Lo que no se indique se deja igual. Se guarda en el master y se copia a todos sus nodos (desde una copia, se envía al master). Primero sin apply. Requiere "Permitir acciones que modifican".',
+                'description' => 'Silencia o reactiva tipos de aviso (solo quita el correo/Telegram; siguen en el monitor), elige por qué canal sale cada tipo (disable_channel/enable_channel: p. ej. el informe diario solo por correo), da por buenos controles de hardening (por su título, ver alerts_status), pone umbral propio o silencia un disco de un servidor (host corto p. ej. "servidor2" o "*"; threshold 0 = sin aviso, null = quitar la regla) fija cuántos minutos debe fallar un nodo de correo antes de avisar, cada cuántos días sale el informe de seguridad (security_report_days) y puede reactivar un canal cortado con el interruptor general (cortarlo solo se puede en el panel, con contraseña). Los umbrales de CPU/RAM/disco y demás ajustes propios de cada servidor se cambian con monitor_configure. Lo que no se indique se deja igual. Se guarda en el master y se copia a todos sus nodos (desde una copia, se envía al master). Primero sin apply. Requiere "Permitir acciones que modifican".',
                 'inputSchema' => $o([
                     'mute' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Tipos a silenciar en todos los servidores ("DISK_HIGH") o solo en uno ("servidor2:DISK_HIGH"; nombre corto del servidor). Ver alerts_status → types'],
                     'unmute' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Tipos a reactivar'],
@@ -160,6 +160,8 @@ class McpHostingTools
                         'host' => ['type' => 'string'], 'mount' => ['type' => 'string'], 'threshold' => ['type' => ['number', 'null']]]],
                         'description' => 'p. ej. [{"host":"servidor2","mount":"/datos","threshold":0}]'],
                     'mail_node_after_minutes' => ['type' => 'integer'],
+                    'security_report_days' => ['type' => 'integer', 'description' => 'Cada cuántos días se envía el informe de seguridad (1 = diario, 7 = semanal, máx. 28; por defecto 7)'],
+                    'reconnect_channels' => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['email', 'telegram']], 'description' => 'Volver a activar un canal cortado con el interruptor general (alerts_status → kill_channels)'],
                     'maintenance_minutes' => ['type' => 'integer', 'description' => 'Mantenimiento programado: durante N minutos (máx. 720) no se envían avisos de "algo no responde" (réplica, nodo caído, correo, testigos…); se apuntan igual. 0 = terminarlo ya. Úsalo antes de reinicios, pruebas de relevo o mudanzas de VM.'],
                     'maintenance_reason' => ['type' => 'string', 'description' => 'Motivo del mantenimiento (se guarda en el registro)'],
                     'outage_after_minutes' => ['type' => 'integer', 'description' => 'Minutos que debe durar una caída de nodo o réplica antes de avisar (por defecto 5)'],
@@ -694,6 +696,8 @@ class McpHostingTools
             'active_channels' => AP::activeChannels(),
             'channels_help' => 'channels_off = por tipo, los canales por los que NO sale (el resto de canales activos, sí). Se cambia con disable_channel / enable_channel en alerts_configure.',
             'this_host' => AP::shortHost(),
+            'local_settings' => AP::localSettings(),
+            'local_settings_help' => 'Propios de cada servidor: se cambian con monitor_configure conectado a ese servidor.',
             'hardening_failing_here' => $failed,
             'types' => array_map(static fn($t) => $t[0], AP::TYPES),
             'not_mutable' => 'los avisos del relevo (failover, cambio de rol) no se pueden silenciar',
@@ -755,6 +759,16 @@ class McpHostingTools
             unset($new['maintenance_until_ts']);
             $new['maintenance_minutes'] = (int)$args['maintenance_minutes'];
             $new['maintenance_reason'] = (string)($args['maintenance_reason'] ?? '');
+        }
+        if (isset($args['security_report_days'])) {
+            $days = (int)$args['security_report_days'];
+            if ($days < 1 || $days > 28) {
+                throw new \InvalidArgumentException('security_report_days: entre 1 (diario) y 28.');
+            }
+            $new['security_report_days'] = $days;
+        }
+        if (!empty($args['reconnect_channels'])) {
+            $new['kill_channels'] = array_values(array_diff($cur['kill_channels'] ?? [], array_map('strval', (array)$args['reconnect_channels'])));
         }
         if (isset($args['outage_after_minutes'])) {
             $new['outage_after_minutes'] = (int)$args['outage_after_minutes'];

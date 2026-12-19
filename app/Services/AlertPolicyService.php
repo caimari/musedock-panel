@@ -47,9 +47,47 @@ class AlertPolicyService
         'config_mirror'      => ['Copia de configuración del master', 'En una copia: algo de la configuración del master no se pudo copiar (avisa solo cuando cambia la lista).'],
         'witness'            => ['Testigos', 'Un testigo externo no responde o vuelve.'],
         'node_down'          => ['Nodo caído / recuperado', 'Un servidor del cluster deja de responder a los demás (o vuelve).'],
-        'security_report'    => ['Informe diario de seguridad', 'Cada noche (21:00 UTC), un resumen de los ataques que fail2ban ha visto y bloqueado en las últimas 24 h en este servidor y sus nodos (lo manda el que manda). Activo por defecto.'],
+        'security_report'    => ['Informe de seguridad', 'Cada pocos días (por defecto 7; se elige más abajo), de noche (21:00 UTC), un resumen de los ataques que fail2ban ha visto y bloqueado en este servidor y sus nodos (lo manda el que manda). Activo por defecto.'],
         'site_outage'        => ['Sitio sin conexión (webs no afectadas)', 'Un servidor que no manda se queda sin conexión junto con todo su sitio (p. ej. la oficina sin Internet): un único aviso informativo, sin sonido en Telegram, y otro al volver. Mientras dura, los avisos de nodo caído, réplica, ficheros y correo de esas máquinas no se envían.'],
     ];
+
+    public const SECURITY_REPORT_DAYS_DEFAULT = 7;
+
+    /**
+     * Ajustes finos de cada servidor (no se copian a los nodos): nombre → [ajuste, por defecto, mín, máx].
+     * Los lee alerts_status y los cambia monitor_configure.
+     */
+    public const LOCAL_SETTINGS = [
+        'cpu'                   => ['monitor_alert_cpu', 90, 50, 100],
+        'ram'                   => ['monitor_alert_ram', 90, 50, 100],
+        'disk'                  => ['monitor_alert_disk', 90, 50, 100],
+        'gpu_temp'              => ['monitor_alert_gpu_temp', 85, 40, 110],
+        'gpu_util'              => ['monitor_alert_gpu_util', 95, 50, 100],
+        'net_mbps'              => ['monitor_alert_net_mbps', 800, 1, 100000],
+        'repeat_hours'          => ['monitor_alert_repeat_hours', 12, 1, 720],
+        'sustain_minutes'       => ['monitor_alert_sustain_minutes', 5, 0, 120],
+        'episode_gap_minutes'   => ['monitor_alert_episode_gap_minutes', 60, 10, 1440],
+        'email_daily_cap'       => ['notify_email_daily_cap', 25, 5, 500],
+        'digest_seconds'        => ['alerts_digest_seconds', 60, 0, 600],
+        'lsyncd_grace_seconds'  => ['alerts_lsyncd_grace_seconds', 600, 0, 86400],
+    ];
+
+    /** Valores actuales de LOCAL_SETTINGS, más la sensibilidad (noise_level). */
+    public static function localSettings(): array
+    {
+        $out = [];
+        foreach (self::LOCAL_SETTINGS as $name => [$key, $default]) {
+            $out[$name] = (int)Settings::get($key, (string)$default);
+        }
+        $out['noise_level'] = (string)Settings::get('monitor_alert_noise_level', 'normal');
+        return $out;
+    }
+
+    /** Cada cuántos días se manda el informe de seguridad (1 = diario). */
+    public static function securityReportDays(): int
+    {
+        return max(1, min(28, (int)Settings::get('alerts_security_report_days', (string)self::SECURITY_REPORT_DAYS_DEFAULT)));
+    }
 
     /** Canales por los que puede salir un aviso (clave → nombre). */
     public const CHANNELS = ['email' => 'Correo', 'telegram' => 'Telegram'];
@@ -106,7 +144,7 @@ class AlertPolicyService
             'El aviso trae la última línea de error de cada web. Las causas habituales: un fichero que el usuario de la web no puede leer, una carpeta de Laravel que no existe (storage/framework/…) o una base de datos en solo lectura. Repetir la prueba: php bin/web-smoke.php.'],
         'ha_readiness' => ['Avisa de si este servidor está preparado para tomar el mando si el otro cae: cuando le falta algo, y de nuevo cuando ya no le falta nada.',
             'Si el aviso lista cosas pendientes (por ejemplo lsyncd sin instalar, un parámetro de PostgreSQL menor que el del master o una IP del master mal guardada), arréglalas antes de que haga falta, no durante el relevo. Si dice que el nodo ya está preparado, no hay nada que hacer.'],
-        'security_report' => ['Resumen diario de los ataques (intentos de contraseña, escaneos de WordPress…) que fail2ban ha visto y bloqueado en las últimas 24 h.',
+        'security_report' => ['Resumen de los ataques (intentos de contraseña, escaneos de WordPress…) que fail2ban ha visto y bloqueado desde el informe anterior. La frecuencia se cambia en Avisos → Informe de seguridad.',
             'Normalmente nada: fail2ban ya bloqueó a quien insistía. Si ves una IP tuya bloqueada, desbloquéala (MCP fail2ban_manage) y añádela a la lista blanca.'],
         'witness' => ['Un testigo externo (el servidor que confirma las caídas antes de un relevo) no responde, o vuelve.',
             'Si cae uno, decide el otro. Si caen todos, los relevos se deciden sin testigos. Comprueba que ese servidor está encendido.'],
@@ -349,6 +387,7 @@ class AlertPolicyService
             'kill_channels' => self::killedChannels(),
             'mail_node_after_minutes' => self::mailNodeAfterMinutes(),
             'system_watch_ignore' => self::systemWatchIgnore(),
+            'security_report_days' => self::securityReportDays(),
         ];
     }
 
@@ -442,6 +481,9 @@ class AlertPolicyService
         if (array_key_exists('kill_channels', $p)) {
             $k = array_values(array_intersect(array_keys(self::CHANNELS), array_map('strval', (array)$p['kill_channels'])));
             Settings::set('alerts_kill_channels', json_encode($k));
+        }
+        if (array_key_exists('security_report_days', $p)) {
+            Settings::set('alerts_security_report_days', (string)max(1, min(28, (int)$p['security_report_days'])));
         }
         if (array_key_exists('mail_node_after_minutes', $p)) {
             Settings::set('alerts_mail_node_after_minutes', (string)max(1, min(120, (int)$p['mail_node_after_minutes'])));

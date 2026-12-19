@@ -168,7 +168,7 @@ final class McpClusterTools
             'monitor_configure' => [
                 'write' => true,
                 'title' => 'Activar o ajustar la monitorización',
-                'description' => 'Activa o desactiva la monitorización y ajusta sus umbrales de aviso (CPU, RAM y disco en %, temperatura de GPU) y cada cuántas horas se repite un aviso que sigue. Primero sin apply.',
+                'description' => 'Activa o desactiva la monitorización de ESTE servidor y ajusta sus avisos: umbrales (CPU, RAM, disco, GPU, red), cuánto debe durar un pico, cada cuánto se repite, sensibilidad, tope diario de correos y ventana de agrupado. Los valores actuales están en alerts_status → local_settings. Primero sin apply.',
                 'inputSchema' => $o([
                     'enabled' => ['type' => 'boolean'],
                     'cpu' => ['type' => 'integer', 'description' => '% de CPU que dispara aviso'],
@@ -176,6 +176,14 @@ final class McpClusterTools
                     'disk' => ['type' => 'integer'],
                     'gpu_temp' => ['type' => 'integer', 'description' => '°C'],
                     'repeat_hours' => ['type' => 'integer', 'description' => 'Repetir un aviso que sigue cada N horas (por defecto 12)'],
+                    'gpu_util' => ['type' => 'integer', 'description' => '% de uso de GPU'],
+                    'net_mbps' => ['type' => 'integer', 'description' => 'Mbps de entrada de red'],
+                    'sustain_minutes' => ['type' => 'integer', 'description' => 'Minutos seguidos por encima antes de avisar (CPU/RAM/GPU/red; por defecto 5)'],
+                    'episode_gap_minutes' => ['type' => 'integer', 'description' => 'Minutos sin repetirse para dar un episodio por cerrado (por defecto 60)'],
+                    'noise_level' => ['type' => 'string', 'enum' => ['high', 'normal', 'low'], 'description' => 'Sensibilidad: high = más avisos'],
+                    'email_daily_cap' => ['type' => 'integer', 'description' => 'Tope de correos de aviso al día (por defecto 25)'],
+                    'digest_seconds' => ['type' => 'integer', 'description' => 'Ventana para juntar avisos en un correo (0 = no juntar; por defecto 60)'],
+                    'lsyncd_grace_seconds' => ['type' => 'integer', 'description' => 'Margen antes de avisar de la copia de ficheros (por defecto 600)'],
                     'apply' => $apply,
                 ]),
             ],
@@ -344,9 +352,9 @@ final class McpClusterTools
             'security_attacks' => [
                 'write' => false,
                 'title' => 'Ataques vistos y bloqueados por fail2ban',
-                'description' => 'Solo lectura. Qué ha visto y bloqueado fail2ban en las últimas horas (24 por defecto, hasta 168): por jail (sshd, WordPress, panel, correo…) cuántos bloqueos, cuántos intentos fallidos y de cuántas IPs distintas; las IPs que más insisten, y las bloqueadas ahora. Con `node` se consulta otro nodo; con all_nodes=true, en el master, este y todos sus nodos.',
+                'description' => 'Solo lectura. Qué ha visto y bloqueado fail2ban en las últimas horas (24 por defecto, hasta 672): por jail (sshd, WordPress, panel, correo…) cuántos bloqueos, cuántos intentos fallidos y de cuántas IPs distintas; las IPs que más insisten, y las bloqueadas ahora. Con `node` se consulta otro nodo; con all_nodes=true, en el master, este y todos sus nodos.',
                 'inputSchema' => $o([
-                    'hours' => ['type' => 'integer', 'description' => 'Horas hacia atrás (1-168, por defecto 24)'],
+                    'hours' => ['type' => 'integer', 'description' => 'Horas hacia atrás (1-672, por defecto 24)'],
                     'all_nodes' => ['type' => 'boolean', 'description' => 'En el master: también sus nodos'],
                 ]),
             ],
@@ -609,19 +617,25 @@ final class McpClusterTools
 
     private static function monitorConfigure(array $args): array
     {
-        $map = ['cpu' => 'monitor_alert_cpu', 'ram' => 'monitor_alert_ram', 'disk' => 'monitor_alert_disk', 'gpu_temp' => 'monitor_alert_gpu_temp', 'repeat_hours' => 'monitor_alert_repeat_hours'];
         $set = [];
         if (array_key_exists('enabled', $args)) {
             $set['monitor_enabled'] = !empty($args['enabled']) ? '1' : '0';
         }
-        foreach ($map as $a => $k) {
+        foreach (\MuseDockPanel\Services\AlertPolicyService::LOCAL_SETTINGS as $a => [$k, , $min, $max]) {
             if (isset($args[$a])) {
                 $v = (int)$args[$a];
-                if ($a !== 'repeat_hours' && $a !== 'gpu_temp' && ($v < 50 || $v > 100)) {
-                    throw new \InvalidArgumentException("{$a}: pon un porcentaje entre 50 y 100.");
+                if ($v < $min || $v > $max) {
+                    throw new \InvalidArgumentException("{$a}: pon un valor entre {$min} y {$max}.");
                 }
-                $set[$k] = (string)max(1, $v);
+                $set[$k] = (string)$v;
             }
+        }
+        if (isset($args['noise_level'])) {
+            $level = strtolower((string)$args['noise_level']);
+            if (!in_array($level, ['high', 'normal', 'low'], true)) {
+                throw new \InvalidArgumentException('noise_level: high, normal o low.');
+            }
+            $set['monitor_alert_noise_level'] = $level;
         }
         if (!$set) {
             throw new \InvalidArgumentException('No hay nada que cambiar.');
