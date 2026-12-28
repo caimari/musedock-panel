@@ -73,7 +73,8 @@ final class ConfigMirrorService
                 continue;
             }
             $units[$n] = ['content' => (string)@file_get_contents($f),
-                'enabled' => trim((string)shell_exec('systemctl is-enabled ' . escapeshellarg($n) . ' 2>/dev/null')) === 'enabled'];
+                'enabled' => trim((string)shell_exec('systemctl is-enabled ' . escapeshellarg($n) . ' 2>/dev/null')) === 'enabled',
+                'dropins' => self::readDropins($n)];
         }
         return [
             'ok' => true,
@@ -1369,6 +1370,84 @@ final class ConfigMirrorService
         return $p;
     }
 
+    /** Ajustes de una unidad: /etc/systemd/system/<unidad>.d/*.conf (ficheros normales, no enlaces, pequeños). */
+    private static function readDropins(string $unit): array
+    {
+        $out = [];
+        $dir = "/etc/systemd/system/{$unit}.d";
+        if (!is_dir($dir) || is_link($dir)) {
+            return $out;
+        }
+        foreach (glob($dir . '/*.conf') ?: [] as $f) {
+            $n = basename($f);
+            if (is_link($f) || !is_file($f) || filesize($f) > 65536 || !preg_match('/^[A-Za-z0-9_.@-]+\.conf$/', $n)) {
+                continue;
+            }
+            $out[$n] = (string)@file_get_contents($f);
+        }
+        return $out;
+    }
+
+    /**
+     * Copia al slave los ajustes (.d) de una unidad que ya se copia. Solo toca los ficheros que el espejo
+     * puso antes (state['dropins']) o que no existen; uno propio del slave con el mismo nombre y otro contenido
+     * no se pisa. Si el master quita un ajuste, se retira el que se copió (con copia de seguridad).
+     * Devuelve true si hay que hacer daemon-reload.
+     */
+    private static function mirrorDropins(string $unit, array $dropins, array &$state, bool $apply, array &$actions): bool
+    {
+        $state['dropins'] = $state['dropins'] ?? [];
+        $dir = "/etc/systemd/system/{$unit}.d";
+        $reload = false;
+        $mine = (array)($state['dropins'][$unit] ?? []);
+        $now = [];
+        foreach ($dropins as $file => $content) {
+            if (!preg_match('/^[A-Za-z0-9_.@-]+\.conf$/', (string)$file) || !is_string($content) || strlen($content) > 65536) {
+                continue;
+            }
+            $path = "{$dir}/{$file}";
+            $current = is_file($path) ? (string)file_get_contents($path) : null;
+            if ($current !== null && !in_array($file, $mine, true) && self::normSup($current) !== self::normSup($content)) {
+                $actions[] = ['what' => "systemd/{$unit}.d/{$file}", 'result' => 'omitido (el slave tiene su propio ajuste distinto)'];
+                continue;
+            }
+            $now[] = $file;
+            if ($current !== null && self::normSup($current) === self::normSup($content)) {
+                $actions[] = ['what' => "systemd/{$unit}.d/{$file}", 'result' => 'igual'];
+                continue;
+            }
+            $actions[] = ['what' => "systemd/{$unit}.d/{$file}", 'result' => $current === null ? 'nuevo' : 'actualizado'];
+            if ($apply) {
+                if (!is_dir($dir)) {
+                    @mkdir($dir, 0755, true);
+                }
+                if ($current !== null) {
+                    self::backup($path);
+                }
+                file_put_contents($path, $content);
+                @chmod($path, 0644);
+                $reload = true;
+            }
+        }
+        foreach ($mine as $file) {
+            if (!in_array($file, $now, true) && is_file("{$dir}/{$file}")) {
+                $actions[] = ['what' => "systemd/{$unit}.d/{$file}", 'result' => 'ya no está en el master: se aparta (.removed-by-mirror)'];
+                if ($apply) {
+                    @rename("{$dir}/{$file}", "{$dir}/{$file}.removed-by-mirror");
+                    $reload = true;
+                }
+            }
+        }
+        if ($apply) {
+            if ($now) {
+                $state['dropins'][$unit] = $now;
+            } else {
+                unset($state['dropins'][$unit]);
+            }
+        }
+        return $reload;
+    }
+
     private static function mirrorSystemd(array $units, array &$state, bool $apply, array &$actions, array &$issues): void
     {
         $state['systemd'] = $state['systemd'] ?? [];
@@ -1400,6 +1479,12 @@ final class ConfigMirrorService
                 continue;
             }
             $state['systemd'][$name] = !empty($u['enabled']);
+            // Ajustes de la unidad (<unidad>.service.d/*.conf): se copian aparte del .service.
+            if (array_key_exists('dropins', $u) && is_array($u['dropins'])) {
+                if (self::mirrorDropins($name, $u['dropins'], $state, $apply, $actions)) {
+                    $reload = true;
+                }
+            }
             if ($current !== null && self::normSup($current) === self::normSup($content)) {
                 $actions[] = ['what' => "systemd/{$name}", 'result' => 'igual'];
                 continue;
