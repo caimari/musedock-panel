@@ -2,6 +2,13 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.435] — 2026-12-30 — Los hilos de Claude y Codex, también en la réplica
+
+### Añadido
+- **Copia automática de los hilos de Claude Code y Codex** de cada hosting a las réplicas que pueden tomar el mando,
+  cada 5 minutos (el índice de Codex, cada hora). Nunca borra en el destino, no pisa lo más nuevo y no copia
+  credenciales. Apagada de fábrica: `php bin/ai-threads-sync.php enable`.
+
 ## [1.0.434] — 2026-12-30 — Aviso de UID solo donde importa
 
 ### Cambiado

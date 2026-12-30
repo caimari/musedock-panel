@@ -585,6 +585,13 @@ try {
     logMsg('Relay de reserva error: ' . $e->getMessage());
 }
 
+// ─── Step 0i0: Hilos de Claude Code y Codex hacia las réplicas (cada 5 min, si está activado) ──
+try {
+    \MuseDockPanel\Services\AiThreadsSyncService::kick();
+} catch (\Throwable $e) {
+    logMsg('Copia de hilos error: ' . $e->getMessage());
+}
+
 // ─── Step 0i1: En un slave, rutas de las webs del CMS al día (cada hora) ──────
 // El CMS solo repara sus rutas en el master: la réplica se quedaba con dominios y redirecciones
 // antiguos que salían a la luz al tomar el mando. Solo lee la base de datos (sirve la réplica).
