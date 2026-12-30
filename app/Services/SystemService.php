@@ -3480,6 +3480,28 @@ CONF;
         }
     }
 
+    /**
+     * Redirecciones www del panel que llevan a $domain cuando ya nadie sirve $domain. Pura. @return string[] ids de ruta
+     */
+    public static function orphanWwwRedirects(array $routes, string $domain): array
+    {
+        $domain = strtolower($domain);
+        $id = self::wwwRedirectRouteId("www.{$domain}");
+        $found = false;
+        foreach ($routes as $r) {
+            if (($r['@id'] ?? '') === $id) {
+                $found = true;
+                continue;
+            }
+            foreach ($r['match'] ?? [] as $m) {
+                if (in_array($domain, array_map('strtolower', $m['host'] ?? []), true)) {
+                    return [];
+                }
+            }
+        }
+        return $found ? [$id] : [];
+    }
+
     /** Llamada sencilla a la API de administración de Caddy. @return int código HTTP */
     private static function caddyApiCall(string $caddyApi, string $method, string $path, ?array $body = null): int
     {
@@ -3679,6 +3701,12 @@ CONF;
             curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => 'DELETE', CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10]);
             curl_exec($ch);
             curl_close($ch);
+            // La redirección www → sin www es otra ruta: sobra, salvo que el dominio lo sirva ya otra app (p. ej. el CMS).
+            $routes = json_decode((string)@file_get_contents($config['caddy']['api_url'] . '/config/apps/http/servers/srv0/routes', false,
+                stream_context_create(['http' => ['timeout' => 10]])), true);
+            foreach (is_array($routes) ? self::orphanWwwRedirects($routes, $domain) : [] as $id) {
+                self::caddyApiCall($config['caddy']['api_url'], 'DELETE', '/id/' . $id);
+            }
         } elseif ($domain) {
             self::setCaddyMaintenanceRoute($username, $domain, $config['caddy']['api_url']);
         }

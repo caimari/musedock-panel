@@ -1974,6 +1974,8 @@ class ClusterService
                     $removeCaddy = self::wantsCaddyRemoval($hostingData);
                     try {
                         SystemService::suspendAccount($username, $sock, $acc['domain'] ?? ($hostingData['domain'] ?? ''), $php, $removeCaddy);
+                        // Sin apuntarlo aquí, al tomar el mando esta réplica la volvía a encender.
+                        Database::update('hosting_accounts', ['status' => 'suspended', 'updated_at' => date('Y-m-d H:i:s')], 'id = :id', ['id' => $acc['id']]);
                         return ['ok' => true, 'message' => "Hosting {$username} suspended" . ($removeCaddy ? ' (ruta de Caddy quitada)' : '')];
                     } catch (\Throwable $e) {
                         return ['ok' => false, 'message' => 'suspend failed: ' . $e->getMessage()];
@@ -1988,6 +1990,7 @@ class ClusterService
                     $sock = $acc['fpm_socket'] ?? "unix//run/php/php{$php}-fpm-{$username}.sock";
                     try {
                         SystemService::activateAccount($username, $sock, $acc['domain'] ?? '', $acc['document_root'] ?? '', $php);
+                        Database::update('hosting_accounts', ['status' => 'active', 'updated_at' => date('Y-m-d H:i:s')], 'id = :id', ['id' => $acc['id']]);
                         return ['ok' => true, 'message' => "Hosting {$username} activated"];
                     } catch (\Throwable $e) {
                         return ['ok' => false, 'message' => 'activate failed: ' . $e->getMessage()];

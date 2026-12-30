@@ -7,6 +7,7 @@
 require_once dirname(__DIR__) . '/app/bootstrap.php';
 
 use MuseDockPanel\Services\ClusterService as C;
+use MuseDockPanel\Services\SystemService as Sys;
 
 $ok = 0; $bad = 0;
 function check(string $n, bool $c): void { global $ok, $bad; echo ($c ? "  ✓ " : "  ✗ ") . $n . "\n"; $c ? $ok++ : $bad++; }
@@ -21,6 +22,13 @@ check('«0» → página de mantenimiento', C::wantsCaddyRemoval(['remove_caddy'
 check('vacío → página de mantenimiento', C::wantsCaddyRemoval(['remove_caddy' => '']) === false);
 check('texto raro → página de mantenimiento (no quita por error)', C::wantsCaddyRemoval(['remove_caddy' => 'quizás']) === false);
 check('sin el campo (orden de un master antiguo) → página de mantenimiento', C::wantsCaddyRemoval(['username' => 'x', 'domain' => 'a.com']) === false);
+
+echo "\nRedirección de www al quitar de Caddy\n";
+$www = ['@id' => 'www-redirect-panel-www-a-com', 'match' => [['host' => ['www.a.com']]]];
+$otra = ['@id' => 'www-redirect-panel-www-b-com', 'match' => [['host' => ['www.b.com']]]];
+check('nadie sirve el dominio → se quita solo la suya', Sys::orphanWwwRedirects([$otra, $www], 'A.com') === ['www-redirect-panel-www-a-com']);
+check('lo sirve otra aplicación → se conserva', Sys::orphanWwwRedirects([$www, ['@id' => 'route_a', 'match' => [['host' => ['www.a.com', 'a.com']]]]], 'a.com') === []);
+check('no hay redirección → nada que quitar', Sys::orphanWwwRedirects([$otra, ['handle' => []]], 'a.com') === []);
 
 echo "\n" . ($bad ? "$bad fallo(s) de " . ($ok + $bad) : "Todo correcto: $ok comprobaciones") . "\n";
 exit($bad ? 1 : 0);

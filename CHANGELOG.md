@@ -2,6 +2,14 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.432] — 2026-12-30 — Suspender un hosting, también en la réplica
+
+### Corregido
+- **Una web suspendida volvía a figurar activa tras un relevo:** la réplica la apagaba, pero no lo apuntaba. Ahora
+  suspender y activar cambian también el estado en la réplica.
+- **«Suspender y quitar de Caddy» dejaba puesta la redirección de `www`.** Se quita, salvo que el dominio lo sirva ya
+  otra aplicación (p. ej. el CMS).
+
 ## [1.0.431] — 2026-12-30 — Una caída, dos avisos
 
 ### Cambiado
