@@ -2,6 +2,13 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.430] — 2026-12-30 — Tras un relevo, cada web usa el mismo PHP que en el master
+
+### Corregido
+- **Una web escrita en el Caddyfile del master podía quedar, tras el relevo, en la ruta genérica de su hosting**, con otro
+  grupo de PHP: musedock.com pasó de 50 procesos a 5. Ahora la regla del master se pone delante, como en el master, si
+  sus sockets y carpetas existen en el nodo. Las rutas de otras aplicaciones siguen sin tocarse.
+
 ## [1.0.429] — 2026-12-30 — Certificado del correo y correo local tras un relevo
 
 ### Corregido

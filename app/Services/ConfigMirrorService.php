@@ -979,7 +979,7 @@ final class ConfigMirrorService
         if (self::caddyUsesResume()) {
             $r = self::injectSites($sites);
             $done[] = !empty($r['ok'])
-                ? 'Webs del master puestas en Caddy por la API: ' . implode(', ', $r['hosts'])
+                ? 'Webs del master puestas en Caddy por la API: ' . implode(', ', $r['hosts']) . (empty($r['kept']) ? '' : '. OJO: ' . implode('; ', $r['kept']))
                 : 'Caddyfile del master NO puesto en Caddy (la API lo rechazó): ' . ($r['error'] ?? '?');
             return;
         }
@@ -1053,41 +1053,18 @@ final class ConfigMirrorService
                 $id = 'cfmirror-' . substr(preg_replace('/[^a-z0-9]+/', '-', strtolower(str_replace('*', 'wild', $hosts[0]))), 0, 60);
                 $obj = $cfgObj->apps->http->servers->{$srvName}->routes[$ri];
                 $obj->{'@id'} = $id;
-                $routes[] = ['id' => $id, 'route' => $obj, 'hosts' => $hosts, 'wild' => str_starts_with($hosts[0], '*.')];
+                $routes[] = ['id' => $id, 'route' => $obj, 'hosts' => $hosts, 'wild' => str_starts_with($hosts[0], '*.'),
+                    'needs' => self::routeNeeds($r)];
             }
         }
         usort($routes, static fn($a, $b) => (int)$a['wild'] <=> (int)$b['wild']);
 
-        // Lo que ya sirve este Caddy por el panel u otra aplicación (hostings, CMS…) NO
-        // se toca: esa ruta es la buena aquí (p. ej. musedock.com con su raíz y su
-        // socket de PHP de este nodo). Solo se mete lo que falta (*.dominio, license…).
-        $served = [];
         [$lc, $lj] = $call('GET', '/config/apps/http/servers/srv0/routes');
-        $walk = static function (array $rs) use (&$walk, &$served): void {
-            foreach ($rs as $r) {
-                if (str_starts_with((string)($r['@id'] ?? ''), 'cfmirror-')) {
-                    continue;
-                }
-                foreach ((array)($r['match'] ?? []) as $m) {
-                    foreach ((array)($m['host'] ?? []) as $h) {
-                        $served[strtolower((string)$h)] = true;
-                    }
-                }
-            }
-        };
-        $walk($lc === 200 ? (json_decode($lj, true) ?: []) : []);
-        $alreadyServed = [];
-        $routes = array_values(array_filter($routes, static function ($x) use ($served, &$alreadyServed) {
-            $missing = array_filter($x['hosts'], static fn($h) => !isset($served[strtolower((string)$h)]));
-            if (!$missing) {
-                $alreadyServed = array_merge($alreadyServed, $x['hosts']);
-                return false;
-            }
-            return true;
-        }));
+        $pick = self::pickRoutes($routes, $lc === 200 ? (json_decode($lj, true) ?: []) : [], 'file_exists');
+        [$routes, $alreadyServed, $overrides, $kept] = [$pick['routes'], $pick['served'], $pick['overrides'], $pick['kept']];
 
         if ($dryRun) {
-            return ['ok' => true, 'dry_run' => true,
+            return ['ok' => true, 'dry_run' => true, 'overrides' => $overrides, 'kept' => $kept,
                 'would_add' => array_values(array_merge(...array_map(static fn($x) => $x['hosts'], $routes ?: [['hosts' => []]]))),
                 'already_served' => $alreadyServed, 'other_ports_skipped' => $skipped];
         }
@@ -1124,7 +1101,72 @@ final class ConfigMirrorService
                 $errors[] = 'políticas TLS: HTTP ' . $c3 . ' ' . trim($o3);
             }
         }
-        return ['ok' => !$errors, 'hosts' => $put, 'error' => implode(' | ', $errors), 'other_ports_skipped' => $skipped, 'already_served' => $alreadyServed];
+        return ['ok' => !$errors, 'hosts' => $put, 'error' => implode(' | ', $errors), 'other_ports_skipped' => $skipped,
+            'already_served' => $alreadyServed, 'overrides' => $overrides, 'kept' => $kept];
+    }
+
+    /** Lo que una ruta necesita que exista en este nodo: sockets (unix) y carpetas raíz. */
+    public static function routeNeeds(array $route): array
+    {
+        $needs = [];
+        array_walk_recursive($route, static function ($v, $k) use (&$needs): void {
+            if ($k === 'dial' && is_string($v) && str_starts_with($v, 'unix/')) {
+                $needs[] = substr($v, 5);
+            } elseif ($k === 'root' && is_string($v) && str_starts_with($v, '/') && !str_contains($v, '{')) {
+                $needs[] = $v;
+            }
+        });
+        return array_values(array_unique($needs));
+    }
+
+    /**
+     * Qué rutas del Caddyfile del master se ponen aquí, según lo que ya sirve este Caddy.
+     *
+     * Lo que sirve otra aplicación (CMS…) no se toca. Pero una web que el master tiene
+     * escrita en su Caddyfile manda allí sobre la ruta genérica del hosting del panel, y
+     * aquí tiene que mandar igual: antes la genérica se daba por buena y musedock.com
+     * pasó, tras el relevo del 2026-12-30, de su grupo de PHP de 50 procesos al de 5 del
+     * hosting. Solo si existen aquí sus sockets y carpetas; si no, sigue la del hosting.
+     *
+     * @return array{routes:array, served:string[], overrides:string[], kept:string[]}
+     */
+    public static function pickRoutes(array $routes, array $live, callable $exists): array
+    {
+        $owner = [];   // host => @id de la primera ruta que lo atiende (Caddy usa la primera)
+        foreach ($live as $r) {
+            $id = (string)($r['@id'] ?? '');
+            if (str_starts_with($id, 'cfmirror-')) {
+                continue;
+            }
+            foreach ((array)($r['match'] ?? []) as $m) {
+                foreach ((array)($m['host'] ?? []) as $h) {
+                    $owner[strtolower((string)$h)] ??= $id;
+                }
+            }
+        }
+        $out = ['routes' => [], 'served' => [], 'overrides' => [], 'kept' => []];
+        foreach ($routes as $x) {
+            $owners = [];
+            foreach ($x['hosts'] as $h) {
+                $owners[] = $owner[strtolower((string)$h)] ?? null;
+            }
+            if (in_array(null, $owners, true)) {
+                $out['routes'][] = $x;      // falta alguno: se mete, como siempre
+                continue;
+            }
+            $onlyHosting = !array_filter($owners, static fn($id) => !str_starts_with($id, 'hosting-'));
+            if ($onlyHosting && empty($x['wild'])) {
+                $missing = array_values(array_filter((array)($x['needs'] ?? []), static fn($p) => !$exists($p)));
+                if (!$missing) {
+                    $out['routes'][] = $x;
+                    $out['overrides'] = array_merge($out['overrides'], $x['hosts']);
+                    continue;
+                }
+                $out['kept'][] = implode(',', $x['hosts']) . ': sigue la ruta del hosting (aquí no existe ' . implode(', ', $missing) . ')';
+            }
+            $out['served'] = array_merge($out['served'], $x['hosts']);
+        }
+        return $out;
     }
 
     /**

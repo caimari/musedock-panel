@@ -20,6 +20,17 @@ class ChangelogController
     {
         return [
             [
+                'version' => '1.0.430',
+                'date' => '2026-12-30',
+                'badge' => 'warning',
+                'changes' => [
+                    'fixed' => [
+                        'es' => ['Tras un relevo, una web escrita en el Caddyfile del master usa el mismo grupo de PHP que en el master, y no el genérico de su hosting.'],
+                        'en' => ['After a failover, a site written in the master\'s Caddyfile uses the same PHP pool as on the master, not its hosting\'s generic one.'],
+                    ],
+                ],
+            ],
+            [
                 'version' => '1.0.429',
                 'date' => '2026-12-30',
                 'badge' => 'warning',
