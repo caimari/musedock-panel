@@ -316,6 +316,10 @@ class DomainAliasService
                 $out[$host] = $ok ? 'ruta del subdominio repuesta' : 'FALLO al reponer la ruta del subdominio';
             }
         }
+        $order = self::fixWildcardOrder((string)$api);
+        if ($order !== '') {
+            $out['*'] = $order;
+        }
         foreach ($out as $d => $res) {
             try {
                 LogService::log('caddy.routes', $d, 'Ruta de Caddy que faltaba: ' . $res);
@@ -323,6 +327,88 @@ class DomainAliasService
             }
         }
         return $out;
+    }
+
+    /**
+     * Caddy usa la primera ruta que casa: un comodín (*.dominio) puesto antes que la ruta de un nombre concreto
+     * la tapa (2026-12-30: finder.musedock.com daba «Dominio no configurado» en Filemon porque su ruta se añadió
+     * después del comodín del CMS). Devuelve la lista con esos comodines detrás de la última ruta que tapaban, o
+     * null si no hay nada que mover. Pura: rutas decodificadas como objetos (conservan los {} vacíos).
+     */
+    public static function wildcardsLast(array $routes): ?array
+    {
+        $hosts = static function ($r): array {
+            $o = [];
+            foreach ((array)($r->match ?? []) as $m) {
+                foreach ((array)($m->host ?? []) as $h) {
+                    $o[] = strtolower((string)$h);
+                }
+            }
+            return $o;
+        };
+        $moved = false;
+        for ($i = count($routes) - 1; $i >= 0; $i--) {
+            $wild = $hosts($routes[$i]);
+            if (!$wild || array_filter($wild, static fn($h) => !str_starts_with($h, '*.'))) {
+                continue;
+            }
+            $before = [];
+            for ($k = 0; $k < $i; $k++) {
+                $before += array_flip($hosts($routes[$k]));
+            }
+            $to = null;
+            for ($j = $i + 1; $j < count($routes); $j++) {
+                $hs = $hosts($routes[$j]);
+                if (!$hs) {
+                    break;      // ruta para cualquier nombre: el comodín tiene que seguir delante
+                }
+                foreach ($hs as $h) {
+                    foreach ($wild as $w) {
+                        if (!isset($before[$h]) && !str_starts_with($h, '*.')
+                            && str_ends_with($h, substr($w, 1)) && substr_count($h, '.') === substr_count($w, '.')) {
+                            $to = $j;
+                        }
+                    }
+                }
+            }
+            if ($to !== null) {
+                $r = array_splice($routes, $i, 1);
+                array_splice($routes, $to, 0, $r);
+                $moved = true;
+            }
+        }
+        return $moved ? $routes : null;
+    }
+
+    /** Aplica wildcardsLast() al Caddy en marcha, en un solo cambio y solo si nadie lo ha tocado entretanto (ETag). */
+    private static function fixWildcardOrder(string $api): string
+    {
+        $url = rtrim($api, '/') . '/config/apps/http/servers/srv0/routes';
+        $etag = '';
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10,
+            CURLOPT_HEADERFUNCTION => static function ($c, string $l) use (&$etag): int {
+                if (stripos($l, 'etag:') === 0) {
+                    $etag = trim(substr($l, 5));
+                }
+                return strlen($l);
+            }]);
+        $list = json_decode((string)curl_exec($ch));
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        $new = $code === 200 && $etag !== '' && is_array($list) ? self::wildcardsLast($list) : null;
+        if ($new === null) {
+            return '';
+        }
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => 'PATCH', CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30,
+            CURLOPT_POSTFIELDS => json_encode($new, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+            CURLOPT_HTTPHEADER => ['Content-Type: application/json', 'If-Match: ' . $etag]]);
+        curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        return $code >= 200 && $code < 300 ? 'comodín colocado detrás de las webs concretas que tapaba'
+            : ($code === 412 ? '' : "FALLO al recolocar el comodín (HTTP {$code})");   // 412: otro cambió la lista; se reintenta en la próxima pasada
     }
 
     /**

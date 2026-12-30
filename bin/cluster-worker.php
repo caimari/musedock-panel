@@ -585,6 +585,20 @@ try {
     logMsg('Relay de reserva error: ' . $e->getMessage());
 }
 
+// ─── Step 0i1: En un slave, rutas de las webs del CMS al día (cada hora) ──────
+// El CMS solo repara sus rutas en el master: la réplica se quedaba con dominios y redirecciones
+// antiguos que salían a la luz al tomar el mando. Solo lee la base de datos (sirve la réplica).
+$cmsRepair = '/var/www/vhosts/musedock.com/httpdocs/cli/repair-caddy-routes.php';
+if (Settings::get('cluster_role', '') === 'slave' && Settings::get('cluster_fenced', '0') !== '1' && is_file($cmsRepair)
+    && time() - (int)Settings::get('cms_routes_check_at', '0') >= 3600) {
+    Settings::set('cms_routes_check_at', (string)time());
+    $phpBin = is_executable('/usr/bin/php8.3') ? '/usr/bin/php8.3' : PHP_BINARY;
+    $o = (string)shell_exec('timeout 60 ' . escapeshellarg($phpBin) . ' ' . escapeshellarg($cmsRepair) . ' 2>&1');
+    if (preg_match_all('/^\s*\[(?:MISS|VIEJA|SOBRA|ROUTES)\].*$/mu', $o, $m)) {
+        logMsg('Rutas del CMS en la réplica: ' . implode(' | ', array_map('trim', array_slice($m[0], 0, 12))));
+    }
+}
+
 // ─── Step 0i2: Rutas de hostings perdidas en Caddy (cada 10 min) ──────────────
 // Un "caddy reload" desde el Caddyfile o un arranque sin --resume borra las rutas que el
 // panel puso por la API; la web se queda sin servir hasta que alguien las rehace.

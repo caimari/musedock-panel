@@ -2,6 +2,14 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.433] — 2026-12-30 — Webs que solo fallaban al servirlas la réplica
+
+### Corregido
+- **Un comodín (`*.dominio`) podía tapar una web con nombre propio** si su ruta se añadía a Caddy después. El panel
+  coloca el comodín detrás, en cada servidor y cada 10 minutos.
+- **La réplica se quedaba con dominios y redirecciones antiguos del CMS**, que salían a la luz al tomar el mando. Ahora
+  repasa sus rutas cada hora.
+
 ## [1.0.432] — 2026-12-30 — Suspender un hosting, también en la réplica
 
 ### Corregido
