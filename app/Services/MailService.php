@@ -5843,40 +5843,72 @@ class MailService
         $parent = preg_replace('/^[^.]+\./', '', $hostname);
         $wildcard = '*.' . $parent;
 
+        $files = [];
         foreach ($roots as $root) {
             if (!is_dir($root)) continue;
             $crts = shell_exec('find ' . escapeshellarg($root) . ' -type f -name "*.crt" 2>/dev/null');
-            foreach (preg_split('/\r?\n/', (string)$crts) as $crt) {
-                if ($crt === '' || !is_file($crt)) continue;
-                $san = (string)shell_exec('openssl x509 -in ' . escapeshellarg($crt) . ' -noout -ext subjectAltName 2>/dev/null');
-                if (str_contains($san, "DNS:{$hostname}") || str_contains($san, "DNS:{$wildcard}")) {
-                    $key = preg_replace('/\.crt$/', '.key', $crt);
-                    if (is_file($key)) {
-                        return ['crt' => $crt, 'key' => $key];
-                    }
-                }
+            $files = array_merge($files, array_filter(preg_split('/\r?\n/', (string)$crts), 'strlen'));
+        }
+        return self::freshestCert($files, $hostname, $wildcard);
+    }
+
+    /**
+     * De los certificados que cubren $hostname, el que caduca más tarde (nunca uno caducado).
+     * Antes valía el primero que se encontraba: al pasar Caddy al comodín, el del propio
+     * nombre se quedó en disco sin renovar y el correo de filemon seguía con él el día que
+     * caducaba (2026-12-30), con el comodín válido al lado.
+     */
+    public static function freshestCert(array $files, string $hostname, string $wildcard): ?array
+    {
+        $best = null;
+        $bestEnd = time();
+        foreach ($files as $crt) {
+            $key = preg_replace('/\.crt$/', '.key', (string)$crt);
+            if (!is_file($crt) || $key === $crt || !is_file($key)) continue;
+            $info = @openssl_x509_parse((string)@file_get_contents($crt));
+            if (!is_array($info)) continue;
+            $names = array_map('trim', explode(',', (string)($info['extensions']['subjectAltName'] ?? '')));
+            if (!in_array("DNS:{$hostname}", $names, true) && !in_array("DNS:{$wildcard}", $names, true)) continue;
+            $end = (int)($info['validTo_time_t'] ?? 0);
+            if ($end > $bestEnd) {
+                $best = ['crt' => $crt, 'key' => $key];
+                $bestEnd = $end;
             }
         }
-        return null;
+        return $best;
     }
 
     /** Cron that re-copies Caddy's cert to /etc/mail-certs after renewals + reloads mail. */
     private static function installMailCertRefreshCron(string $hostname, string $srcCrt, string $srcKey): void
     {
-        $dir = '/etc/mail-certs';
+        @file_put_contents('/usr/local/bin/musedock-mail-cert-sync.sh', self::mailCertSyncScript($hostname));
+        @chmod('/usr/local/bin/musedock-mail-cert-sync.sh', 0755);
+        @file_put_contents('/etc/cron.d/musedock-mail-cert-sync',
+            "# Sync mail TLS cert from Caddy (renewals) every 6h\n"
+            . "17 */6 * * * root /usr/local/bin/musedock-mail-cert-sync.sh >/dev/null 2>&1\n");
+        @chmod('/etc/cron.d/musedock-mail-cert-sync', 0644);
+    }
+
+    /** El script de copia: elige, igual que freshestCert(), el certificado que caduca más tarde. */
+    public static function mailCertSyncScript(string $hostname, string $dir = '/etc/mail-certs', string $search = '/var/lib/caddy /root/.local'): string
+    {
         // Match the cert by SAN (covers a wildcard *.parent), not by filename, so a
         // *.musedock.com cert is picked up for mail.musedock.com after each Caddy
         // renewal — same logic as findCaddyCert().
         $parent = preg_replace('/^[^.]+\./', '', $hostname);
-        $script = "#!/usr/bin/env bash\n"
+        return "#!/usr/bin/env bash\n"
             . "# MuseDock — keep mail TLS cert in sync with Caddy's (auto-renewed) cert.\n"
             . "set -e\n"
             . "HOST=" . escapeshellarg($hostname) . "\n"
             . "WILD=" . escapeshellarg('DNS:*.' . $parent) . "\n"
-            . "CRT=\"\"\n"
-            . "for c in \$(find /var/lib/caddy /root/.local -type f -name '*.crt' 2>/dev/null); do\n"
-            . "  san=\$(openssl x509 -in \"\$c\" -noout -ext subjectAltName 2>/dev/null)\n"
-            . "  if echo \"\$san\" | grep -qF \"DNS:\$HOST\" || echo \"\$san\" | grep -qF \"\$WILD\"; then CRT=\"\$c\"; break; fi\n"
+            . "# El que caduca más tarde; uno caducado nunca.\n"
+            . "CRT=\"\"; BEST=\$(date +%s)\n"
+            . "for c in \$(find {$search} -type f -name '*.crt' 2>/dev/null); do\n"
+            . "  [ -f \"\${c%.crt}.key\" ] || continue\n"
+            . "  san=\$(openssl x509 -in \"\$c\" -noout -ext subjectAltName 2>/dev/null | tr ',' '\\n' | tr -d ' ') || true\n"
+            . "  echo \"\$san\" | grep -qxF -e \"DNS:\$HOST\" -e \"\$WILD\" || continue\n"
+            . "  end=\$(date -d \"\$(openssl x509 -in \"\$c\" -noout -enddate | cut -d= -f2)\" +%s 2>/dev/null) || continue\n"
+            . "  if [ \"\$end\" -gt \"\$BEST\" ]; then CRT=\"\$c\"; BEST=\"\$end\"; fi\n"
             . "done\n"
             . "[ -z \"\$CRT\" ] && exit 0\n"
             . "KEY=\"\${CRT%.crt}.key\"\n"
@@ -5886,12 +5918,40 @@ class MailService
             . "  chmod 644 {$dir}/mail.crt {$dir}/{$hostname}.crt; chmod 600 {$dir}/mail.key {$dir}/{$hostname}.key\n"
             . "  systemctl reload postfix dovecot 2>/dev/null || true\n"
             . "fi\n";
-        @file_put_contents('/usr/local/bin/musedock-mail-cert-sync.sh', $script);
-        @chmod('/usr/local/bin/musedock-mail-cert-sync.sh', 0755);
-        @file_put_contents('/etc/cron.d/musedock-mail-cert-sync',
-            "# Sync mail TLS cert from Caddy (renewals) every 6h\n"
-            . "17 */6 * * * root /usr/local/bin/musedock-mail-cert-sync.sh >/dev/null 2>&1\n");
-        @chmod('/etc/cron.d/musedock-mail-cert-sync', 0644);
+    }
+
+    /**
+     * Marcas de «correo local» que le faltan a un nodo que se montó como réplica de correo.
+     * El instalador de réplicas solo pone mail_node_configured; sin las otras, al tomar el
+     * mando el panel decía «instalación local incompleta» y no aplicaba en este servidor los
+     * dominios nuevos (filemon, 2026-12-30). Vacío = no hay nada que poner.
+     */
+    public static function missingLocalMailFlags(array $s, string $mode, bool $installed): array
+    {
+        $host = trim((string)($s['mail_local_hostname'] ?? '')) ?: trim((string)($s['mail_hostname'] ?? ''));
+        if ($mode !== 'full' || !$installed || $host === '' || ($s['mail_node_configured'] ?? '') !== '1'
+            || ($s['mail_local_configured'] ?? '') === '1') {
+            return [];
+        }
+        return ['mail_local_configured' => '1', 'mail_local_enabled' => '1', 'mail_enabled' => '1', 'mail_local_hostname' => $host];
+    }
+
+    /** Al tomar el mando: pone esas marcas. No toca ningún servicio. */
+    public static function adoptLocalMail(): array
+    {
+        $s = [];
+        foreach (['mail_local_hostname', 'mail_hostname', 'mail_node_configured', 'mail_local_configured'] as $k) {
+            $s[$k] = Settings::get($k, '');
+        }
+        $flags = self::missingLocalMailFlags($s, self::getCurrentMailMode(),
+            is_file('/etc/postfix/main.cf') && is_file('/etc/dovecot/dovecot.conf'));
+        foreach ($flags as $k => $v) {
+            Settings::set($k, $v);
+        }
+        if ($flags) {
+            LogService::log('mail.adopt_local', 'local', "Correo local marcado como configurado ({$flags['mail_local_hostname']})");
+        }
+        return $flags;
     }
 
     /** Minimal Caddy admin API request helper. */

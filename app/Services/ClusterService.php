@@ -2735,6 +2735,13 @@ class ClusterService
             $errors[] = 'Config mirror (activar): ' . $e->getMessage();
         }
 
+        // Correo: si este nodo era réplica de correo, el panel ya lo trata como servidor local.
+        try {
+            $results['mail_local'] = MailService::adoptLocalMail();
+        } catch (\Throwable $e) {
+            $errors[] = 'Correo local (marcas): ' . $e->getMessage();
+        }
+
         // Portal de clientes: el que manda lo sirve (servicio + ruta de Caddy con su
         // nombre propio). Si falla, se avisa pero no deshace la promoción.
         try {

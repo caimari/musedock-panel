@@ -20,6 +20,23 @@ class ChangelogController
     {
         return [
             [
+                'version' => '1.0.429',
+                'date' => '2026-12-30',
+                'badge' => 'warning',
+                'changes' => [
+                    'fixed' => [
+                        'es' => [
+                            'El correo usa siempre el certificado que caduca más tarde (antes, el primero que encontraba, aunque estuviera a punto de caducar).',
+                            'Una réplica de correo que toma el mando ya no aparece como «instalación local incompleta».',
+                        ],
+                        'en' => [
+                            'Mail always uses the certificate that expires last (it used the first match, even if about to expire).',
+                            'A mail replica that takes over is no longer shown as an "incomplete local installation".',
+                        ],
+                    ],
+                ],
+            ],
+            [
                 'version' => '1.0.428',
                 'date' => '2026-12-30',
                 'badge' => 'warning',

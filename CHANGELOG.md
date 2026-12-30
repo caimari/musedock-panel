@@ -2,6 +2,15 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.429] — 2026-12-30 — Certificado del correo y correo local tras un relevo
+
+### Corregido
+- **El correo podía quedarse con un certificado a punto de caducar** teniendo otro válido: se copiaba el primero que
+  cubría el nombre. Ahora se elige el que caduca más tarde y nunca uno caducado. El script de cada servidor se
+  regenera al actualizar.
+- **«Instalación local de mail incompleta» en una réplica que toma el mando:** al promover se anota que su correo
+  local está configurado, y los dominios de correo nuevos se aplican también en ese servidor.
+
 ## [1.0.428] — 2026-12-30 — Fallos vistos en el relevo del 30 de diciembre
 
 ### Corregido
