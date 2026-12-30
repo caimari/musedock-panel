@@ -268,6 +268,23 @@ final class ClusterDriftService
     }
 
     /**
+     * ¿El nodo solo guarda copia de los ficheros (no replica ninguna base de datos) y por tanto no puede tomar el
+     * mando? Ahí los UID distintos no estorban en un relevo y no se avisan. Sin datos del nodo: false (se avisa).
+     */
+    public static function isFileCopyOnly($health): bool
+    {
+        if (!is_array($health) || !isset($health['pg'], $health['mysql'])) {
+            return false;
+        }
+        foreach ((array)$health['pg'] as $c) {
+            if (!empty($c['in_recovery'])) {
+                return false;
+            }
+        }
+        return empty($health['mysql']['configured']) && empty($health['mysql']['is_slave']);
+    }
+
+    /**
      * En el master (cada ~30 min, desde cluster-worker): avisa —una vez por cada cambio de la
      * lista— de usuarios con UID distinto entre master y nodo web, o de usuarios locales del
      * nodo en la banda de hosting. Devuelve las diferencias encontradas.
@@ -278,6 +295,7 @@ final class ClusterDriftService
             return [];
         }
         $found = [];
+        $copyOnly = false;
         $localOk = false;
         $local = [];
         try {
@@ -296,7 +314,15 @@ final class ClusterDriftService
                     continue; // nodo sin respuesta: de eso ya avisa node_down
                 }
                 $name = (string)($node['name'] ?? ('nodo ' . $node['id']));
-                foreach (self::uidDiffs($local, $inv)['diff'] as $line) {
+                $diff = self::uidDiffs($local, $inv)['diff'];
+                if ($diff) {
+                    $h = ClusterService::callNode((int)$node['id'], 'POST', 'api/cluster/action', ['action' => 'role-switch-health', 'payload' => []]);
+                    if (!empty($h['ok']) && self::isFileCopyOnly($h['data']['result'] ?? null)) {
+                        $copyOnly = true;   // se sigue viendo en cluster_drift
+                        continue;
+                    }
+                }
+                foreach ($diff as $line) {
                     $found[] = "{$name}: {$line}";
                 }
             } catch (\Throwable) {
@@ -309,6 +335,9 @@ final class ClusterDriftService
         }
         Settings::set('uid_drift_hash', $hash);
         $host = trim((string)gethostname());
+        if (!$found && $copyOnly) {
+            return $found;  // no se han igualado: solo quedan los de una copia, que no se avisan
+        }
         if (!$found) {
             NotificationService::send("UID de los hostings otra vez iguales en {$host}", "Los UID de los usuarios de hosting vuelven a coincidir entre este servidor y sus nodos.", 'uid_drift');
             return $found;

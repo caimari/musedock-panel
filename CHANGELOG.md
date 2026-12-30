@@ -2,6 +2,13 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.434] — 2026-12-30 — Aviso de UID solo donde importa
+
+### Cambiado
+- **«UID de hostings distintos» ya no se avisa de un servidor que solo guarda copia de los ficheros** (no replica
+  ninguna base de datos y no puede tomar el mando). Se sigue avisando de las réplicas, y la lista completa sigue en
+  `cluster_drift`.
+
 ## [1.0.433] — 2026-12-30 — Webs que solo fallaban al servirlas la réplica
 
 ### Corregido
