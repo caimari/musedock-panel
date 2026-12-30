@@ -128,6 +128,8 @@ class WebSmokeService
     public static function notify(array $report, string $reason = ''): void
     {
         $bad = array_values(array_filter($report['results'], static fn($x) => $x['error']));
+        // Justo tras un relevo por caída, el resultado va en el aviso del relevo.
+        $inIncident = IncidentService::webs((int)$report['ok'], count($report['results']), array_column($bad, 'domain'));
         $hash = $bad ? md5(implode(',', array_column($bad, 'domain'))) : '';
         if ($hash === (string)\MuseDockPanel\Settings::get('web_smoke_alert_hash', '')) {
             return;
@@ -135,9 +137,10 @@ class WebSmokeService
         \MuseDockPanel\Settings::set('web_smoke_alert_hash', $hash);
         $host = (string)gethostname();
         if (!$bad) {
-            if ($reason !== '') {
-                NotificationService::send("Webs de {$host}: todas responden", "Prueba tras {$reason}: las {$report['ok']} webs responden sin error.", 'web_errors');
-            }
+            LogService::log('web.smoke', 'ok', "Todas responden ({$report['ok']} webs)" . ($reason !== '' ? " tras {$reason}" : ''));
+            return;     // que todo vaya bien no necesita un aviso propio
+        }
+        if ($inIncident) {
             return;
         }
         $lines = array_map(static fn($x) => "• {$x['domain']}: " . ($x['final'] === 0 ? 'sin respuesta' : "HTTP {$x['final']}") . ($x['note'] !== '' ? " {$x['note']}" : '') . ($x['reason'] !== '' ? "\n    {$x['reason']}" : ''), $bad);

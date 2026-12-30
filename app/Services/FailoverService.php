@@ -921,10 +921,14 @@ class FailoverService
         LogService::log('failover.transition', $newState, implode("\n", $log));
 
         $stateLabel = self::stateLabel($newState);
-        NotificationService::send(
-            "Failover: {$stateLabel}",
-            "Estado: {$stateLabel}\nTrigger: {$trigger}\n\n" . implode("\n", $log)
-        );
+        $dnsFailed = array_sum(array_map(static fn($l) => preg_match('/, (\d+) failed/', (string)$l, $m) ? (int)$m[1] : 0, $log));
+        if ($newState === self::STATE_NORMAL || !IncidentService::dnsMoved($dnsFailed)) {
+            NotificationService::send(
+                "Failover: {$stateLabel}",
+                "Estado: {$stateLabel}\nTrigger: {$trigger}\n\n" . implode("\n", $log),
+                'failover'
+            );
+        }
 
         return ['ok' => true, 'state' => $newState, 'actions' => $log];
     }

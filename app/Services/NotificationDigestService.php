@@ -79,6 +79,13 @@ class NotificationDigestService
             $d = json_decode((string)@file_get_contents($taken), true);
             @unlink($taken);
             if (is_array($d) && isset($d['subject'], $d['message'])) {
+                // Apuntado justo antes de saberse que era una caída: lo cuenta el incidente.
+                try {
+                    if (IncidentService::capture((string)($d['type'] ?? ''), (string)$d['subject'], (string)$d['message'])) {
+                        continue;
+                    }
+                } catch (\Throwable) {
+                }
                 $items[] = $d;
             }
         }

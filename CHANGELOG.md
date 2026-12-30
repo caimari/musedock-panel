@@ -2,6 +2,19 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.431] — 2026-12-30 — Una caída, dos avisos
+
+### Cambiado
+- **Una caída con relevo mandaba unos 20 correos** (uno por síntoma, repetidos y desde varios servidores). Ahora llega
+  uno al ocurrir (qué ha caído, quién manda, cuántas webs responden y si el DNS se movió) y otro al terminar (ha vuelto y
+  está sincronizado, con el resumen de lo ocurrido). Avisa solo el que manda; la copia, si nadie toma el mando.
+- Se avisa además si cae otro servidor, si el relevo falla o hay que decidir algo, si el que vuelve no se sincroniza en
+  40 min y, si sigue caído, cada 12 h. Los avisos de seguridad, disco, certificados y servicios caídos no cambian.
+- El que vuelve de una caída se calla una hora; al terminar, lo que siga roto vuelve a avisar.
+- «Está listo para volver a mandar» sale una vez por semana en vez de a diario, y «todas las webs responden» solo se registra.
+- Telegram recibe el texto corto y el correo el detalle. Todo queda en el registro (`notify.incident`).
+- Se apaga en cada servidor con `alerts_incident` = 0 (MCP `monitor_configure`, `incident`).
+
 ## [1.0.430] — 2026-12-30 — Tras un relevo, cada web usa el mismo PHP que en el master
 
 ### Corregido

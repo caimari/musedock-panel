@@ -2577,6 +2577,7 @@ class ClusterService
                     return ['ok' => false, 'results' => $results, 'errors' => [$blocked]];
                 }
             }
+            IncidentService::promoting();
             $fence = FailoverSafetyService::fenceOldMaster($oldMasterIp, $force, $independent);
             $results['fencing'] = $fence;
             if (empty($fence['fenced'])) {
@@ -2798,10 +2799,11 @@ class ClusterService
 
         LogService::log('cluster.failover', 'promote', 'Servidor promovido a master (puertos 80/443 abiertos)' . (empty($errors) ? '' : ' (con errores: ' . implode(', ', $errors) . ')'));
 
-        if (!self::$quietNotices) {
+        if (!self::$quietNotices && !IncidentService::takeover($oldMasterIp)) {
             NotificationService::send(
                 'Failover: Slave promovido a Master',
-                'El servidor ha sido promovido a Master. Puertos HTTP/HTTPS abiertos al publico.'
+                'El servidor ha sido promovido a Master. Puertos HTTP/HTTPS abiertos al publico.',
+                'failover'
             );
         }
 
@@ -3020,7 +3022,8 @@ class ClusterService
         if (!self::$quietNotices) {
             NotificationService::send(
                 'Failover: Master degradado a Slave',
-                "El servidor ha sido degradado a Slave. Nuevo master: {$newMasterIp}. Puertos HTTP/HTTPS cerrados."
+                "El servidor ha sido degradado a Slave. Nuevo master: {$newMasterIp}. Puertos HTTP/HTTPS cerrados.",
+                'failover'
             );
         }
 

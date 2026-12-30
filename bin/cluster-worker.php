@@ -152,7 +152,7 @@ try {
                 \MuseDockPanel\Services\FailoverSafetyService::clearRejoinPending();
                 logMsg('Reincorporación automática hecha: este servidor es copia de ' . $rj['name']);
                 \MuseDockPanel\Services\NotificationService::send('Failover: este servidor ya es espejo del nuevo master',
-                    "Se ha reincorporado solo como copia de {$rj['name']} ({$rj['host']}) en un reintento.");
+                    "Se ha reincorporado solo como copia de {$rj['name']} ({$rj['host']}) en un reintento.", 'failover');
             } else {
                 $rj['reason'] = (string)($try['reason'] ?? $rj['reason']);
                 if (\MuseDockPanel\Services\FailoverSafetyService::rejoinReminderDue($rj, time())) {
@@ -1253,7 +1253,8 @@ try {
                     . "Siguiente aviso, si sigue caído: en {$nextMinutes} min. Silenciarlo desde el dashboard: " . panelAccessUrl('/') . "\n"
                     . "Fecha: " . date('Y-m-d H:i:s');
 
-                ClusterService::sendAlert(
+                // El incidente lo cuenta una vez (y otra al volver); sin él, avisos escalonados como siempre.
+                if (!\MuseDockPanel\Services\IncidentService::nodeDown((string)$node['name'], $vpnIp, (string)$diag['text'], (int)$state['first_seen'])) ClusterService::sendAlert(
                     "[MuseDock Cluster] Nodo caído: {$node['name']} ({$downMinutes} min)",
                     $alertMsg,
                     'node_down'
@@ -1422,7 +1423,8 @@ if ($clusterRole === 'slave') {
                           . "Puede promover este servidor a Master desde:\n"
                           . panelAccessUrl('/settings/cluster');
 
-                    if ($notifyEmail || $notifyTelegram) {
+                    if (($notifyEmail || $notifyTelegram)
+                        && !\MuseDockPanel\Services\IncidentService::masterDown($masterIp, (int)strtotime($masterLastHb))) {
                         if ($notifyEmail && $notifyTelegram) {
                             \MuseDockPanel\Services\NotificationService::send($subject, $body);
                         } elseif ($notifyEmail) {
@@ -1447,7 +1449,8 @@ if ($clusterRole === 'slave') {
                             LogService::log('cluster.failover', 'auto-promote', "Auto-failover ejecutado: promovido a master");
                             \MuseDockPanel\Services\NotificationService::send(
                                 '[MuseDock Cluster] Auto-Failover ejecutado',
-                                "Este servidor ha sido promovido automaticamente a Master tras detectar que {$masterIp} no responde.\n\nFecha: " . date('Y-m-d H:i:s')
+                                "Este servidor ha sido promovido automaticamente a Master tras detectar que {$masterIp} no responde.\n\nFecha: " . date('Y-m-d H:i:s'),
+                                'failover'
                             );
                         } else {
                             logMsg("  AUTO-FAILOVER: FAILED — " . implode(', ', $result['errors'] ?? []));
@@ -1474,6 +1477,15 @@ if ($clusterRole === 'slave') {
     }
 
     } // end if (!$selfStandby)
+}
+
+// ─── Step 4b: Incidente en curso: un aviso al caer y otro al volver ───────
+try {
+    foreach (\MuseDockPanel\Services\IncidentService::tick() as $line) {
+        logMsg($line);
+    }
+} catch (\Throwable $e) {
+    logMsg('Incidente error: ' . $e->getMessage());
 }
 
 // ─── Step 5: Clean old completed items (once a day check) ─────

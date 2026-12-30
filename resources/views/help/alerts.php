@@ -41,6 +41,22 @@
     </div>
 </div>
 
+<div class="card mb-4" style="border-color:rgba(34,197,94,.3);">
+    <div class="card-header"><i class="bi bi-collection me-2"></i>Cuando cae un servidor: dos avisos</div>
+    <div class="card-body small">
+        <ul class="mb-0">
+            <li><strong>Al ocurrir:</strong> qué servidor ha caído, quién ha tomado el mando y cuántas webs responden.</li>
+            <li><strong>Al terminar:</strong> ha vuelto y está sincronizado, cuánto estuvo sin responder y qué pasó mientras tanto.</li>
+            <li><strong>Entre medias, solo lo necesario:</strong> cae otro servidor, el relevo falla o hay que decidir algo, el que vuelve no se sincroniza,
+                o un recordatorio cada 12 h si sigue caído.</li>
+            <li>Avisa el servidor que manda. Los avisos de réplica, copia de ficheros, nodo caído, etc. que causa esa caída quedan en el registro
+                (<code>notify.incident</code>) y en el resumen final. Lo que siga roto después vuelve a avisar.</li>
+            <li>Los avisos de seguridad, disco, certificados y servicios caídos en el que manda salen siempre.</li>
+            <li>Para volver a los avisos sueltos en un servidor: MCP <code>monitor_configure</code> con <code>incident</code> = 0.</li>
+        </ul>
+    </div>
+</div>
+
 <div class="card mb-4" style="border-color:rgba(239,68,68,.35);">
     <div class="card-header"><i class="bi bi-eye me-2"></i>Cambios del sistema (posible intruso)</div>
     <div class="card-body small">

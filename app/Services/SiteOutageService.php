@@ -259,35 +259,50 @@ final class SiteOutageService
      * corte (réplica, buzones, lsyncd, nodo de correo, testigos, copia de configuración)
      * se avise en su siguiente pasada como algo nuevo. Lo que ya se arregló no avisa de
      * nada (tampoco de "recuperado": no llegó a avisarse de la caída).
+     * $types: solo las de esos tipos (los que calló un incidente, IncidentService); null = las de un corte de sitio.
      */
-    private static function rearm(): void
+    public static function rearm(?array $types = null): void
     {
+        $types ??= ['replication', 'lsyncd', 'witness', 'mail_node', 'config_mirror'];
+        $on = static fn(string $t): bool => in_array($t, $types, true);
         $j = static fn(string $k): array => is_array($v = json_decode((string)Settings::get($k, ''), true)) ? $v : [];
-        $rh = $j('replication_health_state');
+        $rh = $on('replication') ? $j('replication_health_state') : [];
         if ($rh) {
             $rh['notified'] = [];
             Settings::set('replication_health_state', json_encode($rh, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         }
-        $ls = $j('cluster_lsyncd_alert_state');
+        $ls = $on('lsyncd') ? $j('cluster_lsyncd_alert_state') : [];
         if ($ls) {
             unset($ls['active'], $ls['last_alert']);
             Settings::set('cluster_lsyncd_alert_state', json_encode($ls));
         }
-        $w = $j('witness_health');
+        $w = $on('witness') ? $j('witness_health') : [];
         foreach ($w as $n => $st) {
             $w[$n]['alerted'] = false;
         }
         if ($w) {
             Settings::set('witness_health', json_encode($w));
         }
-        foreach (\MuseDockPanel\Database::fetchAll("SELECT key FROM panel_settings WHERE key LIKE 'mail_node_health_%'") as $r) {
+        foreach ($on('mail_node') ? \MuseDockPanel\Database::fetchAll("SELECT key FROM panel_settings WHERE key LIKE 'mail_node_health_%'") : [] as $r) {
             $m = $j((string)$r['key']);
             if (!empty($m['alerted_at'])) {
                 $m['alerted_at'] = 0;
                 Settings::set((string)$r['key'], json_encode($m));
             }
         }
-        Settings::set('cluster_config_mirror_alert_hash', '');
+        if ($on('config_mirror')) {
+            Settings::set('cluster_config_mirror_alert_hash', '');
+        }
+        if ($on('ha_readiness')) {
+            Settings::set('ha_readiness_hash', '');
+        }
+        $sv = $on('service_down') ? $j('service_guard_state') : [];
+        foreach ($sv as $u => $st) {
+            $sv[$u]['alerted'] = 0;
+        }
+        if ($sv) {
+            Settings::set('service_guard_state', json_encode($sv));
+        }
         LogService::log('notify.site-outage', 'rearm', 'Fin del silencio: los avisos que sigan pendientes se enviarán de forma normal');
     }
 

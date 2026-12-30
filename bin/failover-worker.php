@@ -290,7 +290,8 @@ try {
                     NotificationService::send(
                         'Failover: el servidor caído ha vuelto',
                         "Este servidor sigue mandando y ahora figura como principal del relevo; el que había caído queda de relevo.\n"
-                        . "Al volver se aparta solo y se reincorpora como copia. Para que vuelva a mandar: Dashboard → Pasar el mando a…"
+                        . "Al volver se aparta solo y se reincorpora como copia. Para que vuelva a mandar: Dashboard → Pasar el mando a…",
+                        'failover'
                     );
                 }
             } else {
@@ -339,7 +340,8 @@ try {
                         "El principal cayó y este servidor ha tomado el mando automáticamente:\n"
                         . "- Bases de datos promovidas\n- DNS movido a este servidor\n- Ahora figura como principal del relevo\n\n"
                         . "Caídos: " . implode(', ', array_map(fn($id) => $checks[$id]['name'] ?? $id, $newlyDown)) . "\n\n"
-                        . "Cuando el otro vuelva se apartará solo y se reincorporará como copia. Para que vuelva a mandar: Dashboard → Pasar el mando a…"
+                        . "Cuando el otro vuelva se apartará solo y se reincorporará como copia. Para que vuelva a mandar: Dashboard → Pasar el mando a…",
+                        'failover'
                     );
                     LogService::log('failover.' . $foMode, $shouldBe, 'Relevo por caída ejecutado: promovido + DNS');
                 } else {
@@ -472,7 +474,7 @@ function autoPromoteIfNeeded(array $checks, array $foConfig): bool
                 NotificationService::send("Relevo en espera: {$downPrimary['name']} no responde, pero su sitio sí",
                     "{$downPrimary['name']} no responde desde hace {$downMin} min, pero otras máquinas de su sitio sí (" . implode(', ', $alive) . ").\n\n"
                     . "Lo normal es que sea una sola máquina caída y que vuelva sola (p. ej. Proxmox la arranca en otro servidor). "
-                    . "Este servidor espera hasta {$wait} min antes de tomar el mando; si vuelve antes, no se hace nada.");
+                    . "Este servidor espera hasta {$wait} min antes de tomar el mando; si vuelve antes, no se hace nada.", 'failover');
             }
             return false;
         }
@@ -665,11 +667,12 @@ function autoReturnToPreferred(string $foMode, array $foConfig, array $counters)
         return;
     }
     if ($foMode !== 'auto') {
-        if (Settings::get('failover_return_notified', '') !== $pref . date('Y-m-d')) {
-            NotificationService::send("Failover: {$srv['name']} está listo para volver a mandar",
+        // Una vez por semana, y no si el aviso de fin del relevo ya lo ha dicho.
+        if (Settings::get('failover_return_notified', '') !== $pref . date('o-W')) {
+            if (!\MuseDockPanel\Services\IncidentService::coversReturn()) NotificationService::send("Failover: {$srv['name']} está listo para volver a mandar",
                 "{$srv['name']} lleva {$stableMin} min estable y es copia al día de este servidor.\n"
                 . "Para devolverle el mando: Dashboard → Pasar el mando a… {$srv['name']} (en modo auto se haría solo).");
-            Settings::set('failover_return_notified', $pref . date('Y-m-d'));
+            Settings::set('failover_return_notified', $pref . date('o-W'));
         }
         return;
     }

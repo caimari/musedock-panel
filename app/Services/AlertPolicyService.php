@@ -69,6 +69,7 @@ class AlertPolicyService
         'episode_gap_minutes'   => ['monitor_alert_episode_gap_minutes', 60, 10, 1440],
         'email_daily_cap'       => ['notify_email_daily_cap', 25, 5, 500],
         'digest_seconds'        => ['alerts_digest_seconds', 60, 0, 600],
+        'incident'              => ['alerts_incident', 1, 0, 1],   // una caída = un aviso al caer y otro al volver (IncidentService)
         'lsyncd_grace_seconds'  => ['alerts_lsyncd_grace_seconds', 600, 0, 86400],
     ];
 

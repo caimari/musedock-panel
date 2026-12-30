@@ -50,6 +50,13 @@ class NotificationService
             LogService::log('notify.site-outage', $type, 'No enviado (sitio sin conexión, webs no afectadas): ' . $subject);
             return;
         }
+        // Consecuencia de una caída que ya se está contando (IncidentService): se apunta en su resumen.
+        try {
+            if (IncidentService::capture($type, $subject, $message)) {
+                return;
+            }
+        } catch (\Throwable) {
+        }
         // Avisos de nodo que llegan casi a la vez: un solo correo (NotificationDigestService; si no se puede, sale ya).
         try {
             if (NotificationDigestService::enqueue($type, $subject, $message)) {
@@ -60,20 +67,32 @@ class NotificationService
         self::deliver($subject, $message, $type);
     }
 
-    /** Envío real por los canales del tipo (con pie de ayuda y servidor en el asunto). Lo usa también el envío agrupado. */
-    public static function deliver(string $subject, string $message, string $type = ''): void
+    /** Solo pruebas: recibe (asunto, texto, tipo) en vez de enviar. */
+    public static ?\Closure $sink = null;
+
+    /**
+     * Envío real por los canales del tipo (con pie de ayuda y servidor en el asunto). Lo usa también el envío agrupado.
+     * $telegram: texto corto para Telegram. false = había canales y no salió por ninguno.
+     */
+    public static function deliver(string $subject, string $message, string $type = '', ?string $telegram = null): bool
     {
+        if (self::$sink) {
+            return (bool)(self::$sink)($subject, $message, $type);
+        }
         $message .= AlertPolicyService::emailFooter($type);
         $subject = self::tagSubject($subject);
         // Cada tipo de aviso puede quitarse de un canal (Ajustes → Avisos): p. ej. el informe diario
         // por correo y no por Telegram. Sin ajuste, sale por todos los canales activos.
         $channels = self::channelsFor($type);
+        $channels = array_filter($channels, static fn($c) => !AlertPolicyService::killed($c));
+        $sent = !$channels;
         if (in_array('email', $channels, true)) {
-            self::sendEmail($subject, $message);
+            $sent = self::sendEmail($subject, $message) || $sent;
         }
         if (in_array('telegram', $channels, true)) {
-            self::sendTelegram("{$subject}\n\n{$message}");
+            $sent = self::sendTelegram("{$subject}\n\n" . ($telegram ?? $message)) || $sent;
         }
+        return $sent;
     }
 
     /** Canales por los que sale un aviso de ese tipo: los encendidos en Notificaciones y no quitados en Avisos. */
@@ -220,6 +239,13 @@ class NotificationService
         if (in_array($eventKey, AlertPolicyService::MAINTENANCE_TYPES, true) && AlertPolicyService::inMaintenance()) {
             LogService::log('notify.maintenance', $eventKey, 'No enviado (mantenimiento programado): ' . $subject);
             return false;
+        }
+
+        try {
+            if (IncidentService::capture($eventKey, $subject, $body)) {
+                return false;
+            }
+        } catch (\Throwable) {
         }
 
         $cooldownSeconds = max(60, min(86400, $cooldownSeconds));

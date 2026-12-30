@@ -627,12 +627,12 @@ class FailoverSafetyService
                     if (!empty($rejoin['done'])) {
                         self::clearRejoinPending();
                         NotificationService::send('Failover: este servidor ya es espejo del nuevo master',
-                            "Tras apartarse, se ha convertido en réplica de {$n['name']} ({$host}): no tenía escrituras propias tras el relevo. Volver a ser principal es manual.");
+                            "Tras apartarse, se ha convertido en réplica de {$n['name']} ({$host}): no tenía escrituras propias tras el relevo. Volver a ser principal es manual.", 'failover');
                     } else {
                         $why = (string)($rejoin['reason'] ?? 'motivo desconocido');
                         self::markRejoinPending((string)$n['name'], $host, $why);
                         [$subject, $body] = self::rejoinEmail((string)$n['name'], $host, $why);
-                        NotificationService::send($subject, $body);
+                        NotificationService::send($subject, $body, 'failover');
                     }
                 } catch (\Throwable) {
                 }
@@ -703,7 +703,7 @@ class FailoverSafetyService
         try {
             NotificationService::send('Failover: este servidor se ha aislado (master caducado)',
                 "{$reason}.\n\nPara evitar dos masters, sus bases de datos de clientes están en solo lectura y se han ejecutado "
-                . "los scripts demote.d; Caddy, lsyncd y el correo parados. El panel sigue accesible por IP (panel de rescate). Siguiente paso: devolverlo como slave del nuevo master.");
+                . "los scripts demote.d; Caddy, lsyncd y el correo parados. El panel sigue accesible por IP (panel de rescate). Siguiente paso: devolverlo como slave del nuevo master.", 'failover');
         } catch (\Throwable) {
         }
         return ['fenced' => true, 'steps' => $steps, 'hooks' => $hooks];
