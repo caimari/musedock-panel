@@ -2,6 +2,12 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.436] — 2026-12-30 — Índice de Codex en la copia de hilos
+
+### Corregido
+- La copia de hilos no llevaba el índice de Codex en servidores donde `/var/lib/musedock` es solo de root, y no lo
+  contaba como fallo.
+
 ## [1.0.435] — 2026-12-30 — Los hilos de Claude y Codex, también en la réplica
 
 ### Añadido

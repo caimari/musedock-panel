@@ -16,7 +16,8 @@ use MuseDockPanel\Settings;
 class AiThreadsSyncService
 {
     private const BASE = '/var/www/vhosts';
-    private const WORK = '/var/lib/musedock/ai-threads';
+    /** Fuera de /var/lib/musedock: donde esa carpeta es solo de root, el usuario del hosting no podría entrar. */
+    private const WORK = '/var/lib/musedock-ai-threads';
     private const EVERY = 300;
     private const DB_EVERY = 3600;
 
@@ -127,7 +128,12 @@ class AiThreadsSyncService
             . FileSyncService::KNOWN_HOSTS . ' -i /root/.ssh/id_ed25519';
         $doDb = $forceDb || time() - (int)Settings::get('ai_threads_db_at', '0') >= self::DB_EVERY;
         foreach (self::homes() as $user => $home) {
-            $snap = $doDb ? self::snapshot($user, $home) : null;
+            $snapErr = '';
+            $snap = $doDb ? self::snapshot($user, $home, $snapErr) : null;
+            if ($snapErr !== '') {
+                $fail++;
+                $lines[] = "{$user}: índice de Codex: {$snapErr}";
+            }
             foreach ($targets as $name => $ip) {
                 $asUser = 'cd / && runuser -u ' . $user . ' -- rsync';
                 $src = implode(' ', array_map(static fn($r) => escapeshellarg("{$home}/./{$r}"), self::pathsOf($home)));
@@ -161,7 +167,7 @@ class AiThreadsSyncService
     }
 
     /** Foto coherente de los índices de Codex, hecha por el propio usuario. Devuelve su carpeta o null si no hay. */
-    private static function snapshot(string $user, string $home): ?string
+    private static function snapshot(string $user, string $home, string &$error): ?string
     {
         $dbs = array_filter(self::DATABASES, static fn(string $f): bool => self::plainPath($home, ".codex/{$f}"));
         if (!$dbs) {
@@ -186,7 +192,7 @@ for f in sys.argv[3:]:
         $err = self::sh('timeout 120 runuser -u ' . escapeshellarg($user) . ' -- python3 -I -c ' . escapeshellarg($py) . ' '
             . escapeshellarg("{$home}/.codex") . ' ' . escapeshellarg($dir) . ' ' . implode(' ', array_map('escapeshellarg', $dbs)), $rc);
         if ($rc !== 0) {
-            LogService::log('ai-threads', $user, 'No se pudo hacer la foto del índice de Codex: ' . mb_substr($err, 0, 300));
+            $error = "ERROR {$rc} al hacer la foto: " . mb_substr($err, -300);
             return null;
         }
         return $dir;
