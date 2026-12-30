@@ -1128,6 +1128,8 @@ class ClusterController
     {
         View::verifyCsrf();
 
+        // Lo que decide el administrador manda sobre lo que apagó un relevo.
+        Settings::set(FileSyncService::STOPPED_BY_FAILOVER, '0');
         FileSyncService::saveConfig([
             'filesync_enabled'         => isset($_POST['filesync_enabled']) ? '1' : '0',
             'filesync_sync_mode'       => in_array($_POST['filesync_sync_mode'] ?? '', ['periodic', 'lsyncd']) ? $_POST['filesync_sync_mode'] : 'periodic',

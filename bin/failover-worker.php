@@ -85,6 +85,20 @@ try {
         goto cleanup;
     }
 
+    // ¿Otro nodo ha tomado el mando mientras este no estaba? También lo mira el cluster-worker, pero con la VPN caída sus
+    // tareas esperan y tardaba 11 minutos en volver a mirarlo (2026-12-30). Aquí es cada minuto y lo primero.
+    if (Settings::get('cluster_role', '') === 'master' && Settings::get('cluster_fenced', '0') !== '1') {
+        try {
+            $stale = \MuseDockPanel\Services\FailoverSafetyService::checkStaleMaster();
+            if (!empty($stale['stale'])) {
+                logMsg('*** MASTER CADUCADO: ' . ($stale['reason'] ?? $stale['skipped'] ?? '') . ' — este servidor se aparta ***');
+                goto cleanup;
+            }
+        } catch (\Throwable $e) {
+            logMsg('Stale-master check error: ' . $e->getMessage());
+        }
+    }
+
     // Only run if mode is auto or semiauto
     if ($foMode === 'manual') {
         logMsg("Mode: manual — skipping automatic checks");

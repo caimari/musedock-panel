@@ -522,6 +522,45 @@ class FailoverSafetyService
     }
 
     /**
+     * Estado de un nodo: por la VPN y, si no hay conexión, por su dirección pública. El 2026-12-30 mortadelo volvió con la
+     * VPN rota, no pudo saber que Filemon ya mandaba y los dos aceptaron escrituras 17 minutos, con internet funcionando.
+     */
+    private static function askNodeState(array $n): array
+    {
+        $body = ['action' => 'query-local-state', 'payload' => []];
+        $r = ClusterService::callNode((int)$n['id'], 'POST', 'api/cluster/action', $body);
+        if (!empty($r['ok']) || (int)($r['status'] ?? 0) !== 0) {
+            return $r;
+        }
+        foreach (self::publicPanelUrls(FailoverService::getServers(), ClusterGuardService::localIps(), (string)$n['api_url']) as $url) {
+            $p = ClusterService::callNodeVia($n, $url, 'POST', 'api/cluster/action', $body);
+            if (!empty($p['ok'])) {
+                return $p;
+            }
+        }
+        return $r;
+    }
+
+    /** Direcciones públicas del panel de los otros servidores del relevo. @return string[] */
+    public static function publicPanelUrls(array $servers, array $localIps, string $apiUrl): array
+    {
+        if (!str_starts_with($apiUrl, 'https://')) {
+            return [];
+        }
+        $port = (int)(parse_url($apiUrl, PHP_URL_PORT) ?: 443);
+        $urls = [];
+        foreach ($servers as $s) {
+            $ip = (string)($s['ip'] ?? '');
+            if (empty($s['enabled']) || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) || in_array($ip, $localIps, true)
+                || $ip === parse_url($apiUrl, PHP_URL_HOST)) {
+                continue;
+            }
+            $urls["https://{$ip}:{$port}"] = true;
+        }
+        return array_keys($urls);
+    }
+
+    /**
      * ¿Soy un master "caducado"? Caso: este servidor era el master, se cayó (o lo
      * reinició el proveedor), otro nodo se promovió mientras tanto y ahora vuelvo
      * creyéndome master. Si sigo aceptando escrituras, los clientes con el DNS viejo
@@ -533,6 +572,23 @@ class FailoverSafetyService
      * en la siguiente pasada del cluster-worker.
      */
     public static function checkStaleMaster(bool $apply = true): array
+    {
+        if (!$apply) {
+            return self::checkStaleMasterLocked(false);
+        }
+        // Lo llaman dos workers: que no se aparte dos veces a la vez.
+        $lock = self::acquireLock('stale-master');
+        if ($lock === false) {
+            return ['stale' => false, 'skipped' => 'otra comprobación en curso'];
+        }
+        try {
+            return self::checkStaleMasterLocked(true);
+        } finally {
+            self::releaseLock($lock);
+        }
+    }
+
+    private static function checkStaleMasterLocked(bool $apply): array
     {
         $role = Settings::get('cluster_role', '') ?: \MuseDockPanel\Env::get('PANEL_ROLE', 'standalone');
         if ($role !== 'master') {
@@ -549,7 +605,7 @@ class FailoverSafetyService
             if (!empty($meta['witness'])) {
                 continue; // un testigo puede ser master de OTRO cluster
             }
-            $r = ClusterService::callNode((int)$n['id'], 'POST', 'api/cluster/action', ['action' => 'query-local-state', 'payload' => []]);
+            $r = self::askNodeState($n);
             $st = $r['data']['state'] ?? null;
             if (empty($r['ok']) || !is_array($st)) {
                 continue;
@@ -998,6 +1054,34 @@ class FailoverSafetyService
                 'reason' => $diverged ? "este nodo escribió después del relevo ({$myLsn} > {$switch})" : 'sin escrituras propias tras el relevo'];
     }
 
+    /**
+     * Bloqueo entre procesos. @return resource|false|null recurso = conseguido; false = lo tiene otro; null = no se pudo
+     * crear el fichero (no se bloquea nada por eso). Modo «e»: los programas que se lancen después no lo heredan.
+     */
+    public static function acquireLock(string $name, ?string $dir = null)
+    {
+        $fp = @fopen(($dir ?? dirname(__DIR__, 2) . '/storage') . "/{$name}.lock", 'ce');
+        if ($fp === false) {
+            return null;
+        }
+        if (!flock($fp, LOCK_EX | LOCK_NB)) {
+            fclose($fp);
+            return false;
+        }
+        return $fp;
+    }
+
+    /** $unlock = false: solo cierra (lo usa la prueba de que un proceso hijo no lo hereda). */
+    public static function releaseLock($fp, bool $unlock = true): void
+    {
+        if (is_resource($fp)) {
+            if ($unlock) {
+                flock($fp, LOCK_UN);
+            }
+            fclose($fp);
+        }
+    }
+
     public const REJOIN_KEY = 'cluster_rejoin_pending';
 
     /** El nuevo master al que este nodo apartado debe reincorporarse como copia, si queda pendiente. @return array|null */
@@ -1128,7 +1212,8 @@ class FailoverSafetyService
             }
         }
         $r = ClusterService::demoteToSlave($newMasterIp);
-        return ['done' => !empty($r['ok']), 'checks' => $checks, 'demote' => $r];
+        return ['done' => !empty($r['ok']), 'checks' => $checks, 'demote' => $r]
+            + (empty($r['ok']) ? ['reason' => implode('; ', $r['errors'] ?? []) ?: 'la conversión a réplica falló'] : []);
     }
 
     /**
@@ -1332,6 +1417,8 @@ class FailoverSafetyService
     {
         shell_exec('systemctl stop lsyncd 2>&1');
         $stopped = trim((string)shell_exec('systemctl is-active lsyncd 2>/dev/null')) !== 'active';
+        // Se recuerda que la apaga el relevo y no el administrador (FileSyncService::enabledForPeer).
+        Settings::set(FileSyncService::STOPPED_BY_FAILOVER, ClusterGuardService::filesyncWanted() ? '1' : '0');
         Settings::set('filesync_enabled', '0');
         LogService::log('cluster.failover', 'lsyncd-stop', 'lsyncd detenido en este nodo (ya no es master)');
         return ['ok' => $stopped, 'message' => $stopped ? 'lsyncd detenido' : 'no se pudo detener lsyncd'];

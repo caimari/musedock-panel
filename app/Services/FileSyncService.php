@@ -2015,7 +2015,21 @@ class FileSyncService
             }
             $o[$k] = $v;
         }
+        $o['filesync_enabled'] = self::enabledForPeer((string)($o['filesync_enabled'] ?? ''), (string)Settings::get(self::STOPPED_BY_FAILOVER, '0'));
         return $o;
+    }
+
+    /** '1' = la copia la apagó un relevo, no el administrador: hay que volver a encenderla. */
+    public const STOPPED_BY_FAILOVER = 'filesync_stopped_by_failover';
+
+    /**
+     * Valor de filesync_enabled que se da a conocer. Al promoverse, un nodo apaga su copia y la enciende hacia el antiguo
+     * master; si este está caído no puede, y antes se guardaba y se mandaba «apagada» encima de la configuración buena:
+     * nadie volvía a encenderla y los ficheros nuevos se quedaban en un solo servidor (2026-12-30).
+     */
+    public static function enabledForPeer(string $enabled, string $stoppedByFailover): string
+    {
+        return $enabled === '1' || $stoppedByFailover === '1' ? '1' : '0';
     }
 
     /**

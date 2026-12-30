@@ -2,6 +2,26 @@
 
 Todas las versiones notables de MuseDock Panel se documentan aquí.
 
+## [1.0.428] — 2026-12-30 — Fallos vistos en el relevo del 30 de diciembre
+
+### Corregido
+- **La copia de ficheros se quedaba apagada tras un relevo** si el antiguo master no contestaba: el nuevo guardaba su
+  «apagada» encima de la configuración buena y nadie volvía a encenderla. Ahora distingue si la apagó el relevo o el
+  administrador, y la enciende en cuanto el otro nodo vuelve.
+- **Dos masters a la vez cuando el antiguo volvía sin VPN.** Si la VPN no responde, pregunta también por la dirección
+  pública del otro panel (verificando su certificado), y lo comprueba cada minuto en vez de esperar al cluster-worker.
+- **Dos conversiones a réplica a la vez** (terminal y reintento automático): ahora hay un bloqueo y solo entra una.
+- **Volver como réplica acababa en copia completa:** el registro (WAL) que necesita el antiguo master se reserva antes
+  de promover, y también cuando ese nodo está caído y no puede decir su nombre.
+
+### Añadido
+- **Aviso si un PostgreSQL se cae y se recupera una y otra vez**, y si la última copia horaria de la base de datos del
+  panel falta, es vieja o está incompleta.
+
+### Para que surta todo el efecto
+- Instalar el guardián de arranque en cada servidor: `bin/install-boot-guard.sh` (vale desde el próximo arranque).
+- El puerto del panel debe estar abierto para la IP pública del otro servidor del relevo.
+
 ## [1.0.426] — 2026-12-17 — Informe de seguridad semanal y avisos completos por MCP
 
 ### Cambiado

@@ -950,6 +950,21 @@ class ClusterService
         return $done ? 'Copia de ficheros hacia los slaves: ' . implode(' | ', $done) : '';
     }
 
+    /**
+     * Pregunta a un nodo por otra dirección (la pública) cuando la VPN no va. Solo si se tiene guardada la CA de ESE nodo:
+     * la conexión se verifica contra ella, así que el token nunca se manda a quien no sea él, y no se aprende ninguna nueva.
+     */
+    public static function callNodeVia(array $node, string $apiUrl, string $method, string $endpoint, array $data = [], int $timeout = 12): array
+    {
+        $meta = json_decode((string)($node['metadata'] ?? '{}'), true) ?: [];
+        $ca = (string)($meta['tls_ca_file'] ?? '');
+        if ($ca === '' || !is_file($ca) || !str_starts_with($apiUrl, 'https://')) {
+            return ['ok' => false, 'status' => 0, 'data' => null, 'error' => 'sin certificado guardado de ese nodo: no se le pregunta por internet'];
+        }
+        return self::callNodeDirect($apiUrl, ReplicationService::decryptPassword((string)$node['auth_token']), $method, $endpoint, $data, $timeout,
+            ['tls_ca_file' => $ca, 'no_bootstrap' => true]);
+    }
+
     public static function callNodeDirect(
         string $apiUrl,
         string $token,
@@ -968,6 +983,7 @@ class ClusterService
 
         $error = (string)($request['error'] ?? '');
         if (($request['response'] === false || $error !== '')
+            && empty($tlsContext['no_bootstrap'])
             && self::shouldAutoBootstrapTls($url, $tlsContext, $error)
         ) {
             $bootstrap = self::autoBootstrapTlsTrust($apiUrl, $token, $timeout, $tlsContext);
@@ -2431,6 +2447,7 @@ class ClusterService
             }
         }
         Settings::set('filesync_enabled', '1');
+        Settings::set(FileSyncService::STOPPED_BY_FAILOVER, '0');
         $gen = FileSyncService::generateLsyncdConfig();
         if (!empty($gen['ok'])) {
             shell_exec('systemctl enable lsyncd 2>&1; systemctl restart lsyncd 2>&1');
@@ -2584,6 +2601,15 @@ class ClusterService
             LogService::log('cluster.failover', 'fence', 'Fencing del master antiguo: ' . ($fence['method'] ?? '?'));
         } else {
             $results['fencing'] = ['fenced' => true, 'method' => 'none', 'message' => 'Sin master antiguo configurado'];
+        }
+
+        // Reservar el WAL ANTES de promover: la promoción hace un checkpoint que ya puede reciclar justo el tramo que
+        // el antiguo master necesita para volver con un rebobinado (2026-12-30: acabó en copia completa). Se repite
+        // después, por si aquí no se pudo.
+        try {
+            $results['pg_reserve_before_promote'] = self::reserveWalForOldMaster($oldMasterIp !== '' ? $oldMasterIp : (string)Settings::get('repl_remote_ip', ''));
+        } catch (\Throwable $e) {
+            $results['pg_reserve_before_promote'] = ['ok' => false, 'error' => $e->getMessage()];
         }
 
         // Promote EVERY PostgreSQL cluster that is actually in recovery, each via
@@ -2850,6 +2876,21 @@ class ClusterService
 
     public static function demoteToSlave(string $newMasterIp): array
     {
+        // Una sola conversión a la vez, la lance quien la lance (terminal, botón, API o el reintento automático): dos a la
+        // vez se pisan el slot y el directorio de datos (2026-12-30).
+        $lock = FailoverSafetyService::acquireLock('demote');
+        if ($lock === false) {
+            return ['ok' => false, 'busy' => true, 'results' => [], 'errors' => ['Ya hay una conversión a réplica en curso en este servidor: espera a que termine']];
+        }
+        try {
+            return self::demoteToSlaveLocked($newMasterIp);
+        } finally {
+            FailoverSafetyService::releaseLock($lock);
+        }
+    }
+
+    private static function demoteToSlaveLocked(string $newMasterIp): array
+    {
         $errors = [];
         $results = [];
 
@@ -3080,10 +3121,12 @@ class ClusterService
             return ['ok' => false, 'skipped' => 'sin IP del antiguo master'];
         }
         $host = '';
+        $nodeName = '';
         foreach (self::getNodes() as $n) {
             if ((string)parse_url((string)$n['api_url'], PHP_URL_HOST) !== $oldIp) {
                 continue;
             }
+            $nodeName = (string)($n['name'] ?? '');
             $r = self::callNode((int)$n['id'], 'POST', 'api/cluster/action', ['action' => 'query-local-state', 'payload' => []]);
             $host = (string)($r['data']['state']['hostname'] ?? '');
             if ($host === '') {
@@ -3092,7 +3135,7 @@ class ClusterService
             }
             break;
         }
-        $label = strtolower(preg_replace('/[^a-z0-9]/i', '', explode('.', $host)[0]));
+        $label = self::walSlotLabel($host, $nodeName);
         if ($label === '') {
             return ['ok' => false, 'skipped' => "no se sabe el nombre del antiguo master ({$oldIp})"];
         }
@@ -3109,6 +3152,22 @@ class ClusterService
         }
         self::progress('WAL reservado para el antiguo master: ' . implode('; ', $done));
         return ['ok' => true, 'slots' => $done];
+    }
+
+    /**
+     * Nombre con el que el antiguo master pedirá su slot (su hostname corto). En un relevo por caída no contesta: se usa el
+     * nombre con el que está registrado («mortadelo (10.10.70.1)» → mortadelo). '' = no se sabe.
+     */
+    public static function walSlotLabel(string $hostname, string $nodeName): string
+    {
+        $src = $hostname;
+        if ($src === '') {
+            $src = (string)(preg_split('/[\s(]+/', trim($nodeName))[0] ?? '');
+            if (filter_var($src, FILTER_VALIDATE_IP)) {
+                return '';
+            }
+        }
+        return strtolower((string)preg_replace('/[^a-z0-9]/i', '', explode('.', $src)[0]));
     }
 
     /**

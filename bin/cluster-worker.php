@@ -218,6 +218,7 @@ foreach ([
     'lsyncd' => static fn() => \MuseDockPanel\Services\FileSyncService::ensureLsyncdInstalled(),
     'Cola de inotify' => static fn() => \MuseDockPanel\Services\FileSyncService::ensureInotifyLimits(),
     'Copia de ficheros' => static fn() => \MuseDockPanel\Services\ClusterService::ensureFileSyncTowardSlaves(),
+    'Salud de las bases de datos' => static fn() => \MuseDockPanel\Services\PanelDbHealthService::periodic(),
 ] as $guardName => $guardFn) {
     try {
         $gm = $guardFn();

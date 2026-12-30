@@ -20,6 +20,31 @@ class ChangelogController
     {
         return [
             [
+                'version' => '1.0.428',
+                'date' => '2026-12-30',
+                'badge' => 'warning',
+                'changes' => [
+                    'fixed' => [
+                        'es' => [
+                            'La copia de ficheros vuelve a encenderse sola tras un relevo cuando el otro servidor regresa.',
+                            'Un antiguo master que vuelve sin VPN pregunta también por internet quién manda, cada minuto, y se aparta.',
+                            'Solo puede haber una conversión a réplica en curso.',
+                            'El WAL que necesita el antiguo master se reserva antes de promover: vuelve sin copia completa.',
+                        ],
+                        'en' => [
+                            'File sync turns itself back on after a failover once the other server returns.',
+                            'A former master that returns without VPN also asks over the internet who is in charge, every minute, and steps aside.',
+                            'Only one conversion to replica can run at a time.',
+                            'The WAL the former master needs is reserved before promoting, so it can return without a full copy.',
+                        ],
+                    ],
+                    'added' => [
+                        'es' => ['Aviso si un PostgreSQL se cae y se recupera una y otra vez, o si la copia horaria del panel está incompleta.'],
+                        'en' => ['Alert when a PostgreSQL keeps crashing and recovering, or when the hourly panel backup is incomplete.'],
+                    ],
+                ],
+            ],
+            [
                 'version' => '1.0.426',
                 'date' => '2026-12-17',
                 'badge' => 'info',
